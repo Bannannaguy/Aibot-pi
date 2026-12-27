@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AIBOT // HOLO-NET</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="starfield" aria-hidden="true"></div>
+  <div class="scanlines" aria-hidden="true"></div>
+
+  <div class="hud">
+    <header class="hud-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"></div>
+        <div>
+          <h1>AIBOT<span class="accent"> // HOLO-NET</span></h1>
+          <p class="subtitle">ROLEPLAY TERMINAL &middot; NODE 05</p>
+        </div>
+      </div>
+      <div class="status-group">
+        <span class="status-pill">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">ONLINE</span>
+        </span>
+        <span class="chip" id="modelChip">MODEL: ...</span>
+        <button class="btn ghost" id="promptBtn" type="button">SYSTEM PROMPT</button>
+        <button class="btn ghost danger" id="resetBtn" type="button">NEW SESSION</button>
+      </div>
+    </header>
+
+    <main class="console" id="console">
+      <div class="session-banner">
+        <span>&gt; ROLEPLAY LINK ESTABLISHED</span>
+        <span class="dim">ALL TRANSMISSIONS ENCRYPTED</span>
+      </div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+    </main>
+
+    <footer class="input-bar">
+      <div class="input-wrap">
+        <span class="prompt-caret" aria-hidden="true">&gt;</span>
+        <textarea
+          id="input"
+          rows="1"
+          placeholder="Transmit message to the story..."
+          autocomplete="off"
+          spellcheck="true"
+        ></textarea>
+      </div>
+      <button class="btn primary" id="sendBtn" type="button">
+        TRANSMIT
+        <span class="btn-glyph" aria-hidden="true">&#9654;</span>
+      </button>
+    </footer>
+  </div>
+
+  <!-- System prompt modal -->
+  <div class="modal-backdrop hidden" id="promptModal" role="dialog" aria-modal="true" aria-labelledby="promptTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="promptTitle">SYSTEM PROMPT // ROLEPLAY BASE</h2>
+        <button class="icon-btn" id="promptClose" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-hint">
+        This prompt is sent with every request to set up the roleplay.
+        Saving it starts a new session.
+      </p>
+      <textarea id="promptInput" rows="14" spellcheck="false"></textarea>
+      <div class="modal-actions">
+        <button class="btn ghost" id="promptCancel" type="button">CANCEL</button>
+        <button class="btn primary" id="promptSave" type="button">SAVE &amp; APPLY</button>
+      </div>
+      <p class="modal-error hidden" id="promptError"></p>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
