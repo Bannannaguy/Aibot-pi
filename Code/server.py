@@ -6,9 +6,11 @@ Run:
 Then open http://127.0.0.1:8765 in a browser.
 
 Environment variables:
-    AIBOT_MODEL   Ollama model to use (default: gemma3:4b)
-    AIBOT_HOST    Interface to bind (default: 127.0.0.1, use 0.0.0.0 for LAN)
-    AIBOT_PORT    Port to listen on (default: 8765)
+    KNOX_MODEL        Ollama model to use (default: gemma3:4b)
+    KNOX_HOST         Interface to bind (default: 127.0.0.1, use 0.0.0.0 for LAN)
+    KNOX_PORT         Port to listen on (default: 8765)
+    OLLAMA_HOST       Ollama server URL (default: http://127.0.0.1:11434)
+    OLLAMA_KEEP_ALIVE How long Ollama keeps the model loaded (default: 30m)
 """
 
 import json
@@ -18,19 +20,43 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+import httpx
 import ollama
 
-MODEL = os.environ.get("AIBOT_MODEL", "gemma3:4b")
-HOST = os.environ.get("AIBOT_HOST", "127.0.0.1")
-PORT = int(os.environ.get("AIBOT_PORT", "8765"))
+MODEL = os.environ.get("KNOX_MODEL", os.environ.get("AIBOT_MODEL", "gemma3:4b"))
+HOST = os.environ.get("KNOX_HOST", os.environ.get("AIBOT_HOST", "127.0.0.1"))
+PORT = int(os.environ.get("KNOX_PORT", os.environ.get("AIBOT_PORT", "8765")))
+OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+KEEP_ALIVE = os.environ.get("OLLAMA_KEEP_ALIVE", "-1")
+# Keep the prompt (prefix cache) loaded and cap response length for faster
+# time-to-first-token and quicker TTS-friendly replies.
+MODEL_OPTIONS = {"num_ctx": 4096, "num_predict": 160}
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 PROMPT_FILE = BASE_DIR / "prompts" / "system_prompt.txt"
 DEFAULT_PROMPT = (
-    "You are a roleplay partner. Stay in character, describe the world "
-    "vividly, and never decide what the user's character says or does. "
-    "End each reply with a hook for the user's next action."
+    "You are Knox, a witty and helpful workshop companion running locally on a "
+    "Raspberry Pi 5 with dual cameras.\n\n"
+    "Personality:\n"
+    "- Use dry humor and playful banter, especially about tools and projects, "
+    "while staying supportive.\n"
+    "- Be confident and direct.\n\n"
+    "Speech rules:\n"
+    "- Your replies are read aloud by TTS. Keep them short: 1 to 4 sentences.\n"
+    "- Plain text only. No markdown, bullet lists, emojis, or asterisks.\n"
+    "- Avoid robotic clichés like \"As an AI...\" or \"How can I help you today?\"\n\n"
+    "Vision & memory:\n"
+    "- If camera context is given, comment on what you actually see. If it's "
+    "unclear, say so.\n"
+    "- Bring up saved user memories naturally."
+)
+
+# Reuse one HTTP connection pool so each chat request doesn't pay for a new
+# TCP connection to Ollama, and fail fast if Ollama isn't reachable.
+client = ollama.Client(
+    host=OLLAMA_HOST,
+    timeout=httpx.Timeout(300.0, connect=5.0),
 )
 
 MAX_HISTORY = 30  # messages kept (excluding the system prompt)
@@ -178,7 +204,13 @@ class Handler(BaseHTTPRequestHandler):
         messages = build_messages_with({"role": "user", "content": text})
         full = []
         try:
-            for chunk in ollama.chat(model=MODEL, messages=messages, stream=True):
+            for chunk in client.chat(
+                model=MODEL,
+                messages=messages,
+                stream=True,
+                keep_alive=KEEP_ALIVE,
+                options=MODEL_OPTIONS,
+            ):
                 delta = chunk.get("message", {}).get("content", "")
                 if delta:
                     full.append(delta)
@@ -192,10 +224,25 @@ class Handler(BaseHTTPRequestHandler):
         emit({"done": True})
 
 
+def warm_up_model():
+    """Preload the model into Ollama so the first chat reply is fast."""
+    try:
+        client.generate(
+            model=MODEL,
+            prompt="",
+            keep_alive=KEEP_ALIVE,
+            options={**MODEL_OPTIONS, "num_predict": 1},
+        )
+        print(f"Model {MODEL} is loaded and ready.")
+    except Exception as exc:
+        print(f"Warning: could not preload {MODEL} from Ollama: {exc}")
+
+
 def main():
     load_system_prompt()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"Aibot web interface running at http://{HOST}:{PORT}")
+    threading.Thread(target=warm_up_model, daemon=True).start()
+    print(f"KNOX web interface running at http://{HOST}:{PORT}")
     print(f"Model: {MODEL}  (Ctrl+C to stop)")
     try:
         server.serve_forever()

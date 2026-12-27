@@ -58,8 +58,8 @@
     box.innerHTML =
       '<div class="glyph">// // //</div>' +
       '<p>CHANNEL OPEN. BEGIN THE SCENE.</p>' +
-      '<p class="small">Tell the terminal who you are and where you are, or just start writing.<br>' +
-      'Edit the SYSTEM PROMPT to define the roleplay base.</p>';
+      '<p class="small">Ask Knox about a project, describe what you are working on, or just start talking.<br>' +
+      'Edit the SYSTEM PROMPT to change Knox\'s base instructions.</p>';
     messagesEl.appendChild(box);
   }
 
@@ -72,7 +72,7 @@
     const meta = document.createElement("div");
     meta.className = "msg-meta";
     meta.innerHTML =
-      `<span class="tag">${role === "user" ? "YOU" : "AIBOT"}</span>` +
+      `<span class="tag">${role === "user" ? "YOU" : "KNOX"}</span>` +
       `<span class="time">${opts.time || timeLabel()}</span>`;
 
     const bubble = document.createElement("div");
@@ -128,7 +128,7 @@
     } catch (err) {
       setOffline();
       showEmptyState();
-      addMessage("assistant", `Could not connect to the AIBOT server: ${err.message}`, {
+      addMessage("assistant", `Could not connect to the KNOX server: ${err.message}`, {
         error: true,
       });
     }

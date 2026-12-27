@@ -5,7 +5,7 @@ a rebuld of my old project ai bot based on a rassberry pi it has been built up f
 
 run these commands to get the dependancies
 
-Roleplay chat with a browser-based sci-fi interface and a roleplay system prompt.
+Chat with Knox, a local workshop companion, through a browser-based sci-fi interface.
 
 ## Run
 
@@ -19,19 +19,21 @@ Then open `http://127.0.0.1:8765` in a browser (or `http://<pi-ip>:8765` if you 
 
 Environment variables:
 
-- `AIBOT_MODEL` — Ollama model (default: `gemma3:4b`)
-- `AIBOT_HOST` — interface to bind (default: `127.0.0.1`; use `0.0.0.0` to reach it from another device)
-- `AIBOT_PORT` — port (default: `8765`)
+- `KNOX_MODEL` — Ollama model (default: `gemma3:4b`)
+- `KNOX_HOST` — interface to bind (default: `127.0.0.1`; use `0.0.0.0` to reach it from another device)
+- `KNOX_PORT` — port (default: `8765`)
+- `OLLAMA_HOST` — Ollama server URL (default: `http://127.0.0.1:11434`)
+- `OLLAMA_KEEP_ALIVE` — how long Ollama keeps the model loaded (default: `-1`, keep loaded)
 
 Example:
 
 ```bash
-AIBOT_HOST=0.0.0.0 .venv/bin/python Code/server.py
+KNOX_HOST=0.0.0.0 .venv/bin/python Code/server.py
 ```
 
-## Roleplay base
+## Base prompt
 
-The roleplay prompt lives in `Code/prompts/system_prompt.txt`. You can also edit it
+Knox's base prompt lives in `Code/prompts/system_prompt.txt`. You can also edit it
 in the interface with **SYSTEM PROMPT**; saving it updates the file and starts a
 new session. The interface streams replies from Ollama as they are generated and
 keeps the last 30 messages of chat history for context.
