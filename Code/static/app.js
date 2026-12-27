@@ -45,7 +45,8 @@
   let busy = false;
   let memoryItems = [];
   let memoryFilter = "all";
-  let moodTimers = [];
+  let moodPollTimer = null;
+  let moodPollCount = 0;
 
   // ---------- Rendering ----------
   function escapeHtml(str) {
@@ -162,17 +163,42 @@
   async function refreshMood() {
     try {
       const res = await fetch("/api/mood", { cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const data = await res.json();
       updateMood(data.mood, data.label);
-    } catch (_) {}
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function stopMoodPolling() {
+    if (moodPollTimer !== null) {
+      clearTimeout(moodPollTimer);
+      moodPollTimer = null;
+    }
+  }
+
+  async function pollMoodUntilDone() {
+    moodPollTimer = null;
+    const data = await refreshMood();
+    if (!memoryModal.classList.contains("hidden")) loadMemories();
+    const serverOld = data && typeof data.pending !== "number";
+    if (data && data.pending > 0 && moodPollCount < 80) {
+      moodPollCount++;
+      moodPollTimer = setTimeout(pollMoodUntilDone, 1200);
+    } else if (serverOld && moodPollCount < 6) {
+      moodPollCount++;
+      moodPollTimer = setTimeout(pollMoodUntilDone, 1500);
+    } else {
+      moodPollCount = 0;
+    }
   }
 
   function scheduleMoodRefresh() {
-    for (const timer of moodTimers) clearTimeout(timer);
-    moodTimers = [1500, 3500, 6000, 10000].map((delay) =>
-      setTimeout(refreshMood, delay)
-    );
+    stopMoodPolling();
+    moodPollCount = 0;
+    moodPollTimer = setTimeout(pollMoodUntilDone, 600);
   }
 
   // ---------- API ----------
@@ -184,6 +210,7 @@
       systemPrompt = data.system_prompt || "";
       modelChip.textContent = `MODEL: ${(data.model || "unknown").toUpperCase()}`;
       updateMood(data.mood, data.mood_label);
+      if (data.pending_updates > 0) scheduleMoodRefresh();
 
       messagesEl.innerHTML = "";
       if (data.history && data.history.length) {
@@ -279,7 +306,10 @@
     } finally {
       reply.bubble.classList.remove("cursor-blink");
       setBusy(false);
-      if (!failed) scheduleMoodRefresh();
+      if (!failed) {
+        refreshMood();
+        scheduleMoodRefresh();
+      }
       inputEl.focus();
     }
   }

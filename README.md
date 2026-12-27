@@ -20,7 +20,7 @@ Then open `http://127.0.0.1:8765` in a browser (or `http://<pi-ip>:8765` if you 
 Environment variables:
 
 - `KNOX_MODEL` — Ollama model (default: `qwen2.5:3b`)
-- `KNOX_DECISION_MODEL` — Ollama model used to auto-classify memories (default: same as `KNOX_MODEL`)
+- `KNOX_DECISION_MODEL` — Ollama model used to auto-classify memories (default: `qwen2.5:0.5b`)
 - `KNOX_HOST` — interface to bind (default: `127.0.0.1`; use `0.0.0.0` to reach it from another device)
 - `KNOX_PORT` — port (default: `8765`)
 - `OLLAMA_HOST` — Ollama server URL (default: `http://127.0.0.1:11434`)
@@ -41,13 +41,14 @@ keeps the last 30 messages of chat history for context.
 
 ## Memories
 
-Knox stores long-term memories in `Code/memories.json` (local data, ignored by git).
+Knox stores long-term memories in `Code/memories.json`.
 Memories are organized into five categories: `short_term`, `personal`,
 `preferences`, `routine`, and `general`.
 
-After each chat turn, a decision model (`KNOX_DECISION_MODEL`) reads the user's
-message and recent context, decides whether it is worth remembering, rewrites it
-as a short third-person fact, and automatically saves it in the best category.
+After each chat turn, a decision model (`KNOX_DECISION_MODEL`, default
+`qwen2.5:0.5b`) reads the user's message and recent context, decides whether it
+is worth remembering, rewrites it as a short third-person fact, and automatically
+saves it in the best category.
 Explicit `remember that ...` messages and legacy `[REMEMBER: ...]` tags are also
 classified by the decision model. If the decision model is unavailable, a simple
 keyword fallback picks the category.
@@ -62,20 +63,21 @@ You can also edit the JSON file directly (one
 ## Mood
 
 Knox has a persistent mood from `-5` (mad at the user) to `+5` (happy), stored
-in `Code/mood.json`. After each chat turn, the same background decision model
-estimates a small mood change from `-2` to `+2`, clamps the result to the
-`-5..+5` range, and saves it. The current mood is shown as the **MOOD** chip in
-the interface and injected into the next chat message so Knox's tone follows it.
-Starting a new session keeps the mood; `POST /api/mood` with `{"mood": 0}` or
-`{"delta": 1}` can set or nudge it manually.
+in `Code/mood.json`. A fast sentiment check on each user message updates the
+mood by `-2` to `+2` (insults lower it, thanks/praise raise it, neutral or task
+messages leave it unchanged), then clamps it to `-5..+5` and saves it. The
+current mood is shown as the **MOOD** chip in the interface and injected into
+the next chat message so Knox's tone follows it. Starting a new session keeps
+the mood; `POST /api/mood` with `{"mood": 0}` or `{"delta": 1}` can set or nudge
+it manually.
 
 ## Files
 
 - `Code/server.py` — local web server and Ollama chat endpoint
 - `Code/static/` — sci-fi HTML/CSS/JS interface
 - `Code/prompts/system_prompt.txt` — roleplay base prompt
-- `Code/memories.json` — saved memories (created on first save)
-- `Code/mood.json` — persistent Knox mood (created on first change)
+- `Code/memories.json` — saved memories
+- `Code/mood.json` — persistent Knox mood
 
 VOICE dependancies(not implamented yet)
 sudo apt update

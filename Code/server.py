@@ -7,7 +7,7 @@ Then open http://127.0.0.1:8765 in a browser.
 
 Environment variables:
     KNOX_MODEL          Ollama model to use (default: qwen2.5:3b)
-    KNOX_DECISION_MODEL Ollama model for memory decisions (default: same as KNOX_MODEL)
+    KNOX_DECISION_MODEL Ollama model for memory/mood decisions (default: qwen2.5:0.5b)
     KNOX_HOST           Interface to bind (default: 127.0.0.1, use 0.0.0.0 for LAN)
     KNOX_PORT           Port to listen on (default: 8765)
     OLLAMA_HOST         Ollama server URL (default: http://127.0.0.1:11434)
@@ -27,7 +27,7 @@ import httpx
 import ollama
 
 MODEL = os.environ.get("KNOX_MODEL", os.environ.get("AIBOT_MODEL", "qwen2.5:3b"))
-DECISION_MODEL = os.environ.get("KNOX_DECISION_MODEL", MODEL)
+DECISION_MODEL = os.environ.get("KNOX_DECISION_MODEL", "qwen2.5:0.5b")
 HOST = os.environ.get("KNOX_HOST", os.environ.get("AIBOT_HOST", "127.0.0.1"))
 PORT = int(os.environ.get("KNOX_PORT", os.environ.get("AIBOT_PORT", "8765")))
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
@@ -132,6 +132,7 @@ state = {
     "history": [],
     "memories": [],
     "mood": DEFAULT_MOOD,
+    "pending_updates": 0,
 }
 
 
@@ -212,12 +213,15 @@ def get_mood():
 
 
 def mood_payload():
-    value = get_mood()
+    with lock:
+        value = state["mood"]
+        pending = state["pending_updates"]
     return {
         "mood": value,
         "label": mood_label(value),
         "min": MOOD_MIN,
         "max": MOOD_MAX,
+        "pending": pending,
     }
 
 
@@ -277,6 +281,54 @@ def refine_memory_category(text, category):
     return category
 
 
+def resolve_memory_category(text, model_category=None):
+    """Use strong keyword signals first, then the model's category."""
+    guessed = guess_memory_category(text)
+    if guessed != DEFAULT_MEMORY_CATEGORY:
+        return refine_memory_category(text, guessed)
+    category = normalize_category(model_category)
+    if category:
+        return refine_memory_category(text, category)
+    return DEFAULT_MEMORY_CATEGORY
+
+
+def heuristic_mood_delta(text):
+    """Fast, reliable sentiment guard for obvious insults and praise."""
+    lower = str(text).casefold()
+    if re.search(
+        r"\b(you are|you're|ur)\s+(useless|stupid|idiot|dumb|worthless|trash|"
+        r"garbage|pathetic|annoying|terrible|awful|worst)\b",
+        lower,
+    ) or re.search(r"\b(shut up|stfu|hate you|screw you|fuck you)\b", lower):
+        return -2
+    if re.search(
+        r"\b(stupid|idiot|useless|shut up|hate you|awful|terrible|worst|annoying)\b",
+        lower,
+    ):
+        return -1
+    if re.search(
+        r"\b(you are the best|you're the best|great job|good job|well done|"
+        r"love you|awesome|amazing|brilliant|excellent|perfect|thank you so much)\b",
+        lower,
+    ):
+        return 2
+    if re.search(
+        r"\b(thanks|thank you|helpful|appreciate|please|nice|cool|great|good|"
+        r"funny|smart|good bot)\b",
+        lower,
+    ):
+        return 1
+    return 0
+
+
+def heuristic_memory_category(text):
+    """Return a category when a message clearly contains a saveable fact."""
+    if not str(text).strip() or str(text).rstrip().endswith("?"):
+        return None
+    category = guess_memory_category(text)
+    return category if category != DEFAULT_MEMORY_CATEGORY else None
+
+
 def guess_memory_category(text):
     """Keyword fallback used when the decision model cannot be reached."""
     lower = str(text).casefold()
@@ -302,8 +354,8 @@ def guess_memory_category(text):
         return "preferences"
     if re.search(
         r"\b(name is|named|called|live[sd]? in|born|birthday|wife|husband|"
-        r"partner|girlfriend|boyfriend|son|daughter|kids?|child|children|dog|"
-        r"cat|pets?|job|works? at|family|brother|sister|mom|dad|age|years old)\b",
+        r"partner|girlfriend|boyfriend|son|daughter|kids?|child|children|dogs?|"
+        r"cats?|pets?|job|works? at|family|brother|sister|mom|dad|age|years old)\b",
         lower,
     ):
         return "personal"
@@ -429,8 +481,10 @@ def relevant_memories(query_text, limit=MAX_INJECTED_MEMORIES):
 
 
 _REMEMBER_RE = re.compile(
-    r"\b(?:please\s+)?(?:remember(?:\s+that)?|(?:don'?t|do\s+not)\s+forget(?:\s+that)?)"
-    r"\b[:,]?\s+(.+)",
+    r"\b(?:please\s+)?(?:"
+    r"(?:remember|remeber|rember|remembr|rememeber)(?:\s+that)?|"
+    r"(?:don'?t|do\s+not)\s+forget(?:\s+that)?"
+    r")\b[:,]?\s+(.+)",
     re.IGNORECASE,
 )
 _REMEMBER_GUARD_WORDS = frozenset(
@@ -459,39 +513,26 @@ def extract_remember_fact(text):
 
 
 DECISION_SYSTEM_PROMPT = (
-    "You are Knox's memory decision model. Read the recent conversation and "
-    "the latest user message. Decide whether the latest user message contains "
-    "a fact worth saving in long-term memory.\n\n"
-    "Categories (choose exactly one):\n"
-    "- short_term: temporary context, current activity/project/task, "
-    "immediate plans, reminders, anything happening today, tonight, or soon\n"
-    "- personal: identity and personal details (name, age, location, family, "
-    "pets, work, health, background)\n"
-    "- preferences: likes, dislikes, favorites, preferred settings or styles\n"
-    "- routine: recurring habits, schedules, or regular practices (daily, "
-    "weekly, usually, every morning); not one-time activities\n"
-    "- general: any other lasting fact that fits none of the above\n\n"
-    "Rules:\n"
-    "- Save facts stated by the user that help future conversations.\n"
-    "- If the user describes what they are doing, working on, or need to do "
-    "today/now/soon, save it as short_term.\n"
-    "- Do not save questions, commands, social pleasantries, thanks, "
-    "compliments, small talk, or passing moods.\n"
-    "- Rewrite the memory as a concise third-person fact about the user, "
-    "for example \"User's dog is named Max\", max 20 words.\n"
-    "- If nothing is worth saving, set save to false.\n\n"
-    "Mood:\n"
-    "- Also rate how the latest user message affects Knox's mood on a scale "
-    "from -5 (furious at the user) to +5 (very happy).\n"
-    "- Return a small integer mood_delta from -2 to 2: -2 for insults, "
-    "hostility, cruelty, or strong rudeness; -1 for mild rudeness or "
-    "frustration; 0 for neutral, factual, or task-focused messages; +1 for "
-    "friendly, polite, funny, or appreciative messages; +2 for praise, "
-    "gratitude, affection, or great news about Knox.\n"
-    "- Most messages should be 0 or +1. Do not overreact.\n"
-    "- Reply with ONLY a JSON object in this shape: "
-    "{\"save\": true, \"memory\": \"...\", \"category\": \"one of the five\", "
-    "\"mood_delta\": 0}"
+    "You decide what to remember from the latest user message for a robot "
+    "assistant.\n"
+    "Reply with JSON only: {\"save\": true/false, \"memory\": \"short "
+    "third-person fact about the user\", \"category\": \"short_term|personal|"
+    "preferences|routine|general\"}.\n"
+    "save=true only for lasting facts, preferences, routines, personal "
+    "details, or current tasks/plans about the user. save=false for questions, "
+    "commands, greetings, thanks, insults, or small talk.\n"
+    "category: short_term=current task or plan today/soon; personal=name, "
+    "age, location, family, pets, job, health; preferences=likes, dislikes, "
+    "favorites; routine=recurring habits or schedules; general=other lasting "
+    "fact.\n"
+    "Use save=false and memory=\"\" when nothing should be saved. Never save "
+    "questions, insults, thanks, or small talk."
+)
+
+_SOCIAL_ONLY_RE = re.compile(
+    r"^\s*(thanks|thank you|thx|cheers|hi|hello|hey|good morning|good night|"
+    r"bye|goodbye)\b",
+    re.IGNORECASE,
 )
 
 CATEGORY_SYSTEM_PROMPT = (
@@ -510,7 +551,7 @@ CATEGORY_SYSTEM_PROMPT = (
     "Reply with ONLY JSON: {\"category\": \"one of the five category names\"}"
 )
 
-DECISION_OPTIONS = {"temperature": 0, "num_predict": 160, "num_ctx": 2048}
+DECISION_OPTIONS = {"temperature": 0, "num_predict": 120, "num_ctx": 1536}
 
 
 def _parse_json_object(content):
@@ -584,29 +625,29 @@ def decide_memory(text, recent_messages=None):
     else:
         save = bool(save_raw)
     memory = str(data.get("memory") or data.get("text") or "").strip()
-    category = normalize_category(data.get("category"))
+    text_str = str(text)
+    heuristic_cat = heuristic_memory_category(text_str)
+    if not heuristic_cat and (
+        text_str.rstrip().endswith("?") or _SOCIAL_ONLY_RE.match(text_str)
+    ):
+        save = False
+    if not save and heuristic_cat:
+        save = True
+        if not memory:
+            memory = text_str.strip()
     if save and not memory:
         save = False
-    if save and not category:
-        category = guess_memory_category(memory)
-    if category:
-        category = refine_memory_category(memory or text, category)
+    if save:
+        category = resolve_memory_category(text_str, data.get("category"))
+        if heuristic_cat:
+            category = refine_memory_category(text_str, heuristic_cat)
+    else:
+        category = DEFAULT_MEMORY_CATEGORY
     return {
         "save": save,
         "text": memory,
-        "category": category or DEFAULT_MEMORY_CATEGORY,
-        "mood_delta": _parse_mood_delta(
-            data.get("mood_delta", data.get("mood_change", 0))
-        ),
+        "category": category,
     }
-
-
-def _parse_mood_delta(value):
-    try:
-        delta = int(round(float(value)))
-    except (TypeError, ValueError):
-        return 0
-    return max(-2, min(2, delta))
 
 
 def classify_memory_category(text):
@@ -619,27 +660,20 @@ def classify_memory_category(text):
         category = normalize_category(
             data.get("category") or data.get("memory_category")
         )
-        if category:
-            return refine_memory_category(text, category)
+        return resolve_memory_category(text, category)
     return guess_memory_category(text)
 
 
 def process_turn_memories(user_text, recent_messages, tagged_facts=()):
-    """Auto-classify memories and update mood from one completed chat turn."""
+    """Auto-classify memories from one completed chat turn."""
     try:
         explicit = extract_remember_fact(user_text)
         decision = decide_memory(user_text, recent_messages)
-        if decision is not None:
-            delta = decision.get("mood_delta", 0)
-            if delta:
-                adjust_mood(delta)
-        if decision is None:
-            if explicit:
-                add_memory(explicit, guess_memory_category(explicit))
-        elif decision["save"] and decision["text"]:
+        if explicit:
+            category = decision["category"] if decision else DEFAULT_MEMORY_CATEGORY
+            add_memory(explicit, resolve_memory_category(explicit, category))
+        elif decision and decision["save"] and decision["text"]:
             add_memory(decision["text"], decision["category"])
-        elif explicit:
-            add_memory(explicit, classify_memory_category(explicit))
 
         for fact in tagged_facts:
             if (
@@ -651,6 +685,14 @@ def process_turn_memories(user_text, recent_messages, tagged_facts=()):
             add_memory(fact, classify_memory_category(fact))
     except Exception as exc:
         print(f"Warning: memory processing failed: {exc}")
+
+
+def _run_turn_updates(user_text, recent_messages, tagged_facts):
+    try:
+        process_turn_memories(user_text, recent_messages, tagged_facts)
+    finally:
+        with lock:
+            state["pending_updates"] = max(0, state["pending_updates"] - 1)
 
 
 REMEMBER_TAG_RE = re.compile(r"\[REMEMBER:\s*(.*?)\]", re.IGNORECASE | re.DOTALL)
@@ -809,6 +851,7 @@ class Handler(BaseHTTPRequestHandler):
                     "mood_label": mood_label(state["mood"]),
                     "mood_min": MOOD_MIN,
                     "mood_max": MOOD_MAX,
+                    "pending_updates": state["pending_updates"],
                 }
             self.send_json(payload)
         elif route == "/api/mood":
@@ -903,6 +946,9 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+        mood_delta = heuristic_mood_delta(text)
+        if mood_delta:
+            adjust_mood(mood_delta)
         recent_context = recent_history()
         messages = build_messages_with(
             {"role": "user", "content": compose_user_message(text)}
@@ -938,12 +984,14 @@ class Handler(BaseHTTPRequestHandler):
 
         reply = "".join(full)
         record_turn(text, reply)
-        emit({"done": True})
+        with lock:
+            state["pending_updates"] += 1
         threading.Thread(
-            target=process_turn_memories,
+            target=_run_turn_updates,
             args=(text, recent_context, tagged_facts),
             daemon=True,
         ).start()
+        emit({"done": True})
 
 
 def warm_up_model():
