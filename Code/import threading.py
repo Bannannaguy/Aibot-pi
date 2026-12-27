@@ -1,7 +1,6 @@
 import threading
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
-
 import ollama
 
 MODEL = "gemma3:4b"
