@@ -1,6 +1,9 @@
+// The outer `(() => { ... })();` is an immediately-invoked function expression:
+// it keeps these variables private so they do not leak into the global scope.
 (() => {
   "use strict";
 
+  // Short helper: $("input") is the same as document.getElementById("input").
   const $ = (id) => document.getElementById(id);
   const messagesEl = $("messages");
   const inputEl = $("input");
@@ -49,6 +52,8 @@
   let moodPollCount = 0;
 
   // ---------- Rendering ----------
+  // Convert <, >, &, quotes into safe HTML codes so user/model text cannot
+  // inject HTML tags or scripts into the page (XSS protection).
   function escapeHtml(str) {
     return str
       .replace(/&/g, "&amp;")
@@ -70,6 +75,8 @@
     return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
 
+  // Check whether the user is already near the bottom of the chat. If they
+  // scrolled up to read old messages, we should not yank them back down.
   function nearBottom() {
     return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 120;
   }
@@ -160,14 +167,18 @@
     moodChip.title = `Knox's mood: ${sign}${mood} (-5 mad to +5 happy)`;
   }
 
+  // `async` means this function returns a Promise. `await` pauses this function
+  // until the network request finishes, without freezing the rest of the page.
   async function refreshMood() {
     try {
       const res = await fetch("/api/mood", { cache: "no-store" });
+      // res.ok is false for errors like 404 or 500.
       if (!res.ok) return null;
       const data = await res.json();
       updateMood(data.mood, data.label);
       return data;
     } catch (_) {
+      // Network failure (server stopped, etc.); the UI simply keeps its old mood.
       return null;
     }
   }
@@ -179,10 +190,15 @@
     }
   }
 
+  // Memory classification runs in a background thread on the server, so the
+  // page checks back every ~1.2 seconds while `pending` is above zero.
+  // The count limit prevents polling forever if something gets stuck.
   async function pollMoodUntilDone() {
     moodPollTimer = null;
     const data = await refreshMood();
+    // If the memories window is open, refresh its list too.
     if (!memoryModal.classList.contains("hidden")) loadMemories();
+    // Older servers did not send `pending`; keep a short fallback poll.
     const serverOld = data && typeof data.pending !== "number";
     if (data && data.pending > 0 && moodPollCount < 80) {
       moodPollCount++;
@@ -198,6 +214,7 @@
   function scheduleMoodRefresh() {
     stopMoodPolling();
     moodPollCount = 0;
+    // Wait 600 ms before the first poll so the server can start its background job.
     moodPollTimer = setTimeout(pollMoodUntilDone, 600);
   }
 
@@ -259,25 +276,31 @@
         throw new Error(detail);
       }
 
+      // Streaming response: read the body in small pieces instead of waiting
+      // for the whole reply. Each network chunk may contain zero, one, or many
+      // complete NDJSON lines, so `buffer` holds unfinished text between reads.
       const reader = res.body.getReader();
-      const decoder = new TextDecoder();
+      const decoder = new TextDecoder(); // turns raw bytes into text
       let buffer = "";
 
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        // stream: true handles multi-byte characters split across chunks.
         buffer += decoder.decode(value, { stream: true });
 
+        // Pull out every complete line (each line is one JSON object).
         let newline;
         while ((newline = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, newline).trim();
-          buffer = buffer.slice(newline + 1);
+          buffer = buffer.slice(newline + 1); // keep the unfinished remainder
           if (!line) continue;
 
           let event;
           try {
             event = JSON.parse(line);
           } catch (_) {
+            // Ignore a malformed line instead of breaking the whole chat.
             continue;
           }
 
@@ -304,6 +327,8 @@
       reply.wrap.classList.add("error");
       reply.setContent(`Connection error: ${err.message}`);
     } finally {
+      // `finally` always runs, whether the request succeeded or failed, so the
+      // input box never stays locked.
       reply.bubble.classList.remove("cursor-blink");
       setBusy(false);
       if (!failed) {

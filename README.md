@@ -10,7 +10,7 @@ Chat with Knox, a local workshop companion, through a browser-based sci-fi inter
 ## Run
 
 ```bash
-.venv/bin/python Code/server.py
+.venv/bin/python Code/main.py
 ```
 
 Then open `http://127.0.0.1:8765` in a browser (or `http://<pi-ip>:8765` if you bind to LAN).
@@ -29,7 +29,7 @@ Environment variables:
 Example:
 
 ```bash
-KNOX_HOST=0.0.0.0 .venv/bin/python Code/server.py
+KNOX_HOST=0.0.0.0 .venv/bin/python Code/main.py
 ```
 
 ## Base prompt
@@ -75,11 +75,64 @@ it manually.
 
 ## Files
 
-- `Code/server.py` — local web server and Ollama chat endpoint
+- `Code/main.py` — main entry point for the web app
+- `Code/server.py` — backwards-compatible launcher for `main.py`
+- `Code/knox/config.py` — environment settings, paths, and constants
+- `Code/knox/mood.py` — persistent mood and sentiment updates
+- `Code/knox/memory.py` — categorized memory storage, search, and classification
+- `Code/knox/ollama.py` — Ollama chat streaming, decision model, and model warm-up
+- `Code/knox/backend.py` — high-level backend functions used by all interfaces
+- `Code/knox/modules/` — auto-discovered plug-in modules and templates
+- `Code/knox/html_server.py` — HTML/API web server
 - `Code/static/` — sci-fi HTML/CSS/JS interface
 - `Code/prompts/system_prompt.txt` — roleplay base prompt
 - `Code/memories.json` — saved memories
 - `Code/mood.json` — persistent Knox mood
+
+## Using Knox as a library
+
+The `knox` package can be imported by scripts or future hardware modules:
+
+```python
+from knox import backend
+
+backend.initialize()
+reply = backend.get_reply("What are you working on today?")
+print(reply)
+```
+
+Future integrations can live in `Code/knox/modules/`, for example
+`piper_tts.py`, `whisper_stt.py`, and `camera.py`.
+Voice and camera modules should call `backend.stream_chat_response(...)` for
+streamed text or `backend.get_reply(...)` for a complete response.
+
+## Modules
+
+Knox modules are plug-in files like Modulino modules: small, focused, and
+auto-discovered. `Code/knox/modules/` contains starter templates:
+
+- `_template.py` — generic module template
+- `_template_piper_tts.py` — Piper text-to-speech starter
+- `_template_whisper_stt.py` — Whisper speech-to-text starter
+- `_template_camera.py` — camera starter
+
+To add a module:
+
+```bash
+cp Code/knox/modules/_template_piper_tts.py Code/knox/modules/piper_tts.py
+```
+
+Edit `name`, `description`, and set `enabled = True`, then restart Knox with
+`Code/main.py`. Module files starting with `_` are templates and are ignored by
+the loader. Every module uses the same lifecycle:
+
+- `setup(app)` — receives the Knox backend module
+- `start()` — starts threads or opens hardware
+- `stop()` — stops threads or releases hardware
+- `status()` — returns module information
+
+Modules can call `self.app.get_reply(...)` or
+`self.app.stream_chat_response(...)` to talk to Knox.
 
 VOICE dependancies(not implamented yet)
 sudo apt update
