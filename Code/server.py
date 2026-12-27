@@ -6,7 +6,7 @@ Run:
 Then open http://127.0.0.1:8765 in a browser.
 
 Environment variables:
-    KNOX_MODEL        Ollama model to use (default: gemma3:4b)
+    KNOX_MODEL        Ollama model to use (default: qwen2.5:3b)
     KNOX_HOST         Interface to bind (default: 127.0.0.1, use 0.0.0.0 for LAN)
     KNOX_PORT         Port to listen on (default: 8765)
     OLLAMA_HOST       Ollama server URL (default: http://127.0.0.1:11434)
@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 import httpx
 import ollama
 
-MODEL = os.environ.get("KNOX_MODEL", os.environ.get("AIBOT_MODEL", "gemma3:4b"))
+MODEL = os.environ.get("KNOX_MODEL", os.environ.get("AIBOT_MODEL", "qwen2.5:3b"))
 HOST = os.environ.get("KNOX_HOST", os.environ.get("AIBOT_HOST", "127.0.0.1"))
 PORT = int(os.environ.get("KNOX_PORT", os.environ.get("AIBOT_PORT", "8765")))
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")

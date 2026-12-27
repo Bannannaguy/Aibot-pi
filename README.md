@@ -19,7 +19,7 @@ Then open `http://127.0.0.1:8765` in a browser (or `http://<pi-ip>:8765` if you 
 
 Environment variables:
 
-- `KNOX_MODEL` — Ollama model (default: `gemma3:4b`)
+- `KNOX_MODEL` — Ollama model (default: `qwen2.5:3b`)
 - `KNOX_HOST` — interface to bind (default: `127.0.0.1`; use `0.0.0.0` to reach it from another device)
 - `KNOX_PORT` — port (default: `8765`)
 - `OLLAMA_HOST` — Ollama server URL (default: `http://127.0.0.1:11434`)
