@@ -45,13 +45,15 @@ Knox stores long-term memories in `Code/memories.json`.
 Memories are organized into five categories: `short_term`, `personal`,
 `preferences`, `routine`, and `general`.
 
-After each chat turn, a decision model (`KNOX_DECISION_MODEL`, default
-`qwen2.5:0.5b`) reads the user's message and recent context, decides whether it
-is worth remembering, rewrites it as a short third-person fact, and automatically
-saves it in the best category.
-Explicit `remember that ...` messages and legacy `[REMEMBER: ...]` tags are also
-classified by the decision model. If the decision model is unavailable, a simple
-keyword fallback picks the category.
+Clear memory facts (explicit `remember that ...` requests, personal details,
+preferences, routines, current tasks, and greetings/small talk) are saved
+immediately with keyword classification. Ambiguous messages are handled by the
+decision model (`KNOX_DECISION_MODEL`, default `qwen2.5:0.5b`). Legacy
+`[REMEMBER: ...]` tags are also supported.
+
+Short-term memories keep a rolling maximum of **10** entries: when an 11th
+short-term memory is added, the oldest short-term memory is deleted
+automatically. Other categories are not affected.
 
 Before each chat request, memories whose keywords overlap the current message or
 recent messages are injected into the conversation in brackets with their

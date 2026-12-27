@@ -4,3 +4,7 @@ voices
 
 Code/memories.json.tmp
 Code/mood.json.tmp
+__pycache__/
+*.pyc
+*.pyo
+RELEASE_NOTES.txt

@@ -7,7 +7,7 @@ Then open http://127.0.0.1:8765 in a browser.
 
 Environment variables:
     KNOX_MODEL          Ollama model to use (default: qwen2.5:3b)
-    KNOX_DECISION_MODEL Ollama model for memory/mood decisions (default: qwen2.5:0.5b)
+    KNOX_DECISION_MODEL Ollama model for ambiguous memory decisions (default: qwen2.5:0.5b)
     KNOX_HOST           Interface to bind (default: 127.0.0.1, use 0.0.0.0 for LAN)
     KNOX_PORT           Port to listen on (default: 8765)
     OLLAMA_HOST         Ollama server URL (default: http://127.0.0.1:11434)
@@ -55,6 +55,7 @@ MOOD_MIN = -5
 MOOD_MAX = 5
 DEFAULT_MOOD = 0
 MAX_MEMORIES = 200
+MAX_SHORT_TERM_MEMORIES = 10
 MAX_INJECTED_MEMORIES = 6
 MEMORY_MAX_CHARS = 300
 MEMORY_CATEGORIES = ("short_term", "personal", "preferences", "routine", "general")
@@ -329,9 +330,18 @@ def heuristic_memory_category(text):
     return category if category != DEFAULT_MEMORY_CATEGORY else None
 
 
+_GREETING_ONLY_RE = re.compile(
+    r"^\s*(?:hi|hello|hey|howdy|yo|good morning|good afternoon|good evening|"
+    r"good night|bye|goodbye|thanks|thank you|thx|cheers)\b",
+    re.IGNORECASE,
+)
+
+
 def guess_memory_category(text):
     """Keyword fallback used when the decision model cannot be reached."""
     lower = str(text).casefold()
+    if _GREETING_ONLY_RE.match(lower):
+        return "short_term"
     if re.search(
         r"\b(today|tonight|tomorrow|right now|currently|this week|this weekend|"
         r"remind|reminder|todo|to-do|working on|need to|plan to|planning to|"
@@ -390,6 +400,7 @@ def load_memories():
         pass
     except (OSError, ValueError):
         print(f"Warning: could not read memories from {MEMORY_FILE}")
+    memories, _ = _trim_short_term(memories)
     with lock:
         state["memories"] = memories[-MAX_MEMORIES:]
     return len(state["memories"])
@@ -400,6 +411,25 @@ def list_memories():
         return [dict(m) for m in state["memories"]]
 
 
+def _trim_short_term(memories):
+    """Keep only the newest MAX_SHORT_TERM_MEMORIES short-term entries."""
+    short_indices = [
+        i for i, m in enumerate(memories) if m.get("category") == "short_term"
+    ]
+    overflow = len(short_indices) - MAX_SHORT_TERM_MEMORIES
+    if overflow <= 0:
+        return list(memories), []
+    drop = set(short_indices[:overflow])
+    kept = []
+    removed = []
+    for i, memory in enumerate(memories):
+        if i in drop:
+            removed.append(memory)
+        else:
+            kept.append(memory)
+    return kept, removed
+
+
 def add_memory(text, category=None):
     text = " ".join(str(text).split()).strip().strip("\"'").strip()
     if not text:
@@ -407,15 +437,19 @@ def add_memory(text, category=None):
     text = text[:MEMORY_MAX_CHARS].rstrip()
     category = normalize_category(category) or guess_memory_category(text)
     key = text.casefold()
+    removed = []
     with lock:
         if any(m["text"].casefold() == key for m in state["memories"]):
             return False
         state["memories"].append(
             {"text": text, "category": category, "created": _now_iso()}
         )
+        state["memories"], removed = _trim_short_term(state["memories"])
         state["memories"] = state["memories"][-MAX_MEMORIES:]
         _write_memories(state["memories"])
     print(f"Memory saved [{category}]: {text}")
+    for old in removed:
+        print(f"Short-term memory expired: {old['text']}")
     return True
 
 
@@ -513,32 +547,96 @@ def extract_remember_fact(text):
 
 
 DECISION_SYSTEM_PROMPT = (
-    "You decide what to remember from the latest user message for a robot "
-    "assistant.\n"
-    "Reply with JSON only: {\"save\": true/false, \"memory\": \"short "
-    "third-person fact about the user\", \"category\": \"short_term|personal|"
-    "preferences|routine|general\"}.\n"
+    "Decide if the user's latest message contains a lasting fact about the "
+    "user worth remembering.\n"
+    "Reply with JSON only: {\"save\": true/false, \"category\": "
+    "\"short_term|personal|preferences|routine|general\"}.\n"
     "save=true only for lasting facts, preferences, routines, personal "
     "details, or current tasks/plans about the user. save=false for questions, "
-    "commands, greetings, thanks, insults, or small talk.\n"
-    "category: short_term=current task or plan today/soon; personal=name, "
+    "commands, greetings, thanks, compliments, insults, or small talk.\n"
+    "category: short_term=current task, plan, or greeting today/soon; personal=name, "
     "age, location, family, pets, job, health; preferences=likes, dislikes, "
     "favorites; routine=recurring habits or schedules; general=other lasting "
     "fact.\n"
-    "Use save=false and memory=\"\" when nothing should be saved. Never save "
-    "questions, insults, thanks, or small talk."
+    "When unsure, use save=false."
 )
 
 _SOCIAL_ONLY_RE = re.compile(
-    r"^\s*(thanks|thank you|thx|cheers|hi|hello|hey|good morning|good night|"
-    r"bye|goodbye)\b",
+    r"^\s*(?:ok|okay|cool|nice|great|awesome)\b",
     re.IGNORECASE,
 )
+_QUESTION_START_RE = re.compile(
+    r"^\s*(what|who|where|when|why|how|which|do|does|did|is|are|was|were|"
+    r"can|could|would|should|will|have|has)\b",
+    re.IGNORECASE,
+)
+_ASSISTANT_TARGET_RE = re.compile(
+    r"\bi\s+(?:really\s+|so\s+much\s+)?(?:love|like|adore|hate)\s+(?:you|u|ya)\b",
+    re.IGNORECASE,
+)
+_REACTION_ONLY_RE = re.compile(
+    r"^\s*(?:i\s+)?(?:really\s+)?(?:love|like|hate|adore)\s+(?:it|that|this)"
+    r"\s*[.!]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def clean_memory_text(text):
+    text = " ".join(str(text).split()).strip().strip("\"'").strip()
+    return text[:MEMORY_MAX_CHARS].rstrip()
+
+
+def _is_skippable_message(text):
+    stripped = str(text).strip()
+    if not stripped or stripped.endswith("?"):
+        return True
+    if _QUESTION_START_RE.match(stripped):
+        return True
+    if _SOCIAL_ONLY_RE.match(stripped):
+        return True
+    if _ASSISTANT_TARGET_RE.search(stripped) or _REACTION_ONLY_RE.match(stripped):
+        return True
+    if heuristic_mood_delta(stripped) < 0:
+        return True
+    return False
+
+
+def heuristic_decision(text):
+    """Fast deterministic memory decision for clear cases.
+
+    Returns a decision dict, or None when the decision model should classify
+    an ambiguous message.
+    """
+    explicit = extract_remember_fact(text)
+    if explicit:
+        fact = clean_memory_text(explicit)
+        if fact:
+            return {
+                "save": True,
+                "text": fact,
+                "category": resolve_memory_category(fact),
+            }
+    if _is_skippable_message(text):
+        return {
+            "save": False,
+            "text": "",
+            "category": DEFAULT_MEMORY_CATEGORY,
+        }
+    category = guess_memory_category(text)
+    if category != DEFAULT_MEMORY_CATEGORY:
+        fact = clean_memory_text(text)
+        if fact:
+            return {
+                "save": True,
+                "text": fact,
+                "category": refine_memory_category(fact, category),
+            }
+    return None
 
 CATEGORY_SYSTEM_PROMPT = (
     "You classify one saved memory about the user into exactly one category.\n"
     "- short_term: temporary context, current activity/task, immediate plans, "
-    "reminders, one-time things happening today or soon\n"
+    "reminders, greetings/small talk, one-time things happening today or soon\n"
     "- personal: identity and personal details (name, age, location, family, "
     "pets, work, health, background)\n"
     "- preferences: likes, dislikes, favorites, preferred settings or styles\n"
@@ -599,10 +697,15 @@ def _call_decision_model(system_prompt, user_prompt):
 
 
 def decide_memory(text, recent_messages=None):
-    """Ask the decision model whether text contains a memory and classify it.
+    """Classify whether text should be saved as a memory.
 
-    Returns a dict with save/text/category, or None if the model failed.
+    Clear cases are handled deterministically; only ambiguous messages go to
+    the small decision model.
     """
+    heuristic = heuristic_decision(text)
+    if heuristic is not None:
+        return heuristic
+
     context_lines = []
     for message in (recent_messages or [])[-4:]:
         content = " ".join(str(message.get("content", "")).split())[:300]
@@ -624,24 +727,13 @@ def decide_memory(text, recent_messages=None):
         save = save_raw.strip().casefold() in {"true", "yes", "1", "save"}
     else:
         save = bool(save_raw)
-    memory = str(data.get("memory") or data.get("text") or "").strip()
-    text_str = str(text)
-    heuristic_cat = heuristic_memory_category(text_str)
-    if not heuristic_cat and (
-        text_str.rstrip().endswith("?") or _SOCIAL_ONLY_RE.match(text_str)
-    ):
+    if _is_skippable_message(text):
         save = False
-    if not save and heuristic_cat:
-        save = True
-        if not memory:
-            memory = text_str.strip()
-    if save and not memory:
-        save = False
-    if save:
-        category = resolve_memory_category(text_str, data.get("category"))
-        if heuristic_cat:
-            category = refine_memory_category(text_str, heuristic_cat)
+    memory = clean_memory_text(text) if save else ""
+    if save and memory:
+        category = resolve_memory_category(memory, data.get("category"))
     else:
+        save = False
         category = DEFAULT_MEMORY_CATEGORY
     return {
         "save": save,
@@ -651,7 +743,11 @@ def decide_memory(text, recent_messages=None):
 
 
 def classify_memory_category(text):
-    """Use the decision model to pick a category for an explicit memory."""
+    """Pick a category, using keywords first and the decision model only for
+    ambiguous memories."""
+    guessed = guess_memory_category(text)
+    if guessed != DEFAULT_MEMORY_CATEGORY:
+        return refine_memory_category(text, guessed)
     data = _call_decision_model(
         CATEGORY_SYSTEM_PROMPT,
         f"Memory: {str(text).strip()[:1000]}",
@@ -661,18 +757,22 @@ def classify_memory_category(text):
             data.get("category") or data.get("memory_category")
         )
         return resolve_memory_category(text, category)
-    return guess_memory_category(text)
+    return DEFAULT_MEMORY_CATEGORY
+
+
+def save_heuristic_memory(user_text):
+    """Save a clear explicit/preference/routine fact immediately."""
+    decision = heuristic_decision(user_text)
+    if decision and decision["save"] and decision["text"]:
+        return add_memory(decision["text"], decision["category"])
+    return False
 
 
 def process_turn_memories(user_text, recent_messages, tagged_facts=()):
     """Auto-classify memories from one completed chat turn."""
     try:
-        explicit = extract_remember_fact(user_text)
         decision = decide_memory(user_text, recent_messages)
-        if explicit:
-            category = decision["category"] if decision else DEFAULT_MEMORY_CATEGORY
-            add_memory(explicit, resolve_memory_category(explicit, category))
-        elif decision and decision["save"] and decision["text"]:
+        if decision and decision["save"] and decision["text"]:
             add_memory(decision["text"], decision["category"])
 
         for fact in tagged_facts:
@@ -949,6 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
         mood_delta = heuristic_mood_delta(text)
         if mood_delta:
             adjust_mood(mood_delta)
+        save_heuristic_memory(text)
         recent_context = recent_history()
         messages = build_messages_with(
             {"role": "user", "content": compose_user_message(text)}
