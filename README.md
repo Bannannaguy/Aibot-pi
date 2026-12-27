@@ -38,11 +38,25 @@ in the interface with **SYSTEM PROMPT**; saving it updates the file and starts a
 new session. The interface streams replies from Ollama as they are generated and
 keeps the last 30 messages of chat history for context.
 
+## Memories
+
+Knox stores long-term memories in `Code/memories.json` (local data, ignored by git).
+A memory is added when:
+
+- You say something like `remember that my dog is called Max`, or
+- Knox ends a reply with `[REMEMBER: ...]` (the tag is stripped before it reaches the chat).
+
+Before each chat request, memories whose keywords overlap the current message or
+recent messages are injected into the conversation in brackets. Open **MEMORIES**
+in the interface to view, add, or delete saved memories, or edit the JSON file
+directly (one `{"text": "...", "created": "..."}` object per memory).
+
 ## Files
 
 - `Code/server.py` — local web server and Ollama chat endpoint
 - `Code/static/` — sci-fi HTML/CSS/JS interface
 - `Code/prompts/system_prompt.txt` — roleplay base prompt
+- `Code/memories.json` — saved memories (created on first save)
 
 VOICE dependancies(not implamented yet)
 sudo apt update

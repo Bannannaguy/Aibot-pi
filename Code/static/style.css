@@ -518,6 +518,36 @@ html, body {
 .modal-error { margin: 0; color: var(--danger); font-size: 0.78rem; }
 .hidden { display: none !important; }
 
+.memory-add { display: flex; gap: 10px; align-items: stretch; }
+.modal textarea.memory-input {
+  min-height: 46px;
+  height: 46px;
+  resize: none;
+  padding: 8px 10px;
+}
+.memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 40px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.memory-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: rgba(3, 12, 22, 0.75);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.memory-item .memory-text { word-break: break-word; }
+.memory-item .icon-btn { width: 26px; height: 26px; font-size: 1rem; flex: none; }
+.memory-empty { margin: 0; color: var(--dim); font-size: 0.76rem; padding: 4px 2px; }
+
 /* ---------- Mobile ---------- */
 @media (max-width: 720px) {
   .hud { padding: 10px; gap: 8px; }

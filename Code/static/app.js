@@ -18,6 +18,15 @@
   const promptClose = $("promptClose");
   const promptError = $("promptError");
 
+  const memoryBtn = $("memoryBtn");
+  const memoryModal = $("memoryModal");
+  const memoryInput = $("memoryInput");
+  const memoryAdd = $("memoryAdd");
+  const memoryList = $("memoryList");
+  const memoryClose = $("memoryClose");
+  const memoryDone = $("memoryDone");
+  const memoryError = $("memoryError");
+
   let systemPrompt = "";
   let busy = false;
 
@@ -270,6 +279,107 @@
     }
   }
 
+  // ---------- Memories modal ----------
+  function renderMemories(memories) {
+    memoryList.innerHTML = "";
+    if (!memories || !memories.length) {
+      const empty = document.createElement("p");
+      empty.className = "memory-empty";
+      empty.textContent = "No memories saved yet.";
+      memoryList.appendChild(empty);
+      return;
+    }
+    for (const mem of memories) {
+      const item = document.createElement("div");
+      item.className = "memory-item";
+
+      const text = document.createElement("span");
+      text.className = "memory-text";
+      text.textContent = mem.text;
+
+      const del = document.createElement("button");
+      del.className = "icon-btn";
+      del.type = "button";
+      del.title = "Delete memory";
+      del.setAttribute("aria-label", "Delete memory");
+      del.innerHTML = "&times;";
+      del.addEventListener("click", () => deleteMemory(mem.text));
+
+      item.appendChild(text);
+      item.appendChild(del);
+      memoryList.appendChild(item);
+    }
+  }
+
+  async function loadMemories() {
+    try {
+      const res = await fetch("/api/memories", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      memoryError.classList.add("hidden");
+      renderMemories(data.memories);
+    } catch (err) {
+      memoryError.textContent = `Could not load memories: ${err.message}`;
+      memoryError.classList.remove("hidden");
+    }
+  }
+
+  function openMemoryModal() {
+    memoryInput.value = "";
+    memoryError.classList.add("hidden");
+    memoryModal.classList.remove("hidden");
+    loadMemories();
+    memoryInput.focus();
+  }
+
+  function closeMemoryModal() {
+    memoryModal.classList.add("hidden");
+  }
+
+  async function addMemory() {
+    const text = memoryInput.value.trim();
+    if (!text) {
+      memoryError.textContent = "Memory cannot be empty.";
+      memoryError.classList.remove("hidden");
+      return;
+    }
+    memoryAdd.disabled = true;
+    try {
+      const res = await fetch("/api/memories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      memoryInput.value = "";
+      memoryError.classList.add("hidden");
+      renderMemories(data.memories);
+    } catch (err) {
+      memoryError.textContent = `Could not save memory: ${err.message}`;
+      memoryError.classList.remove("hidden");
+    } finally {
+      memoryAdd.disabled = false;
+    }
+  }
+
+  async function deleteMemory(text) {
+    memoryError.classList.add("hidden");
+    try {
+      const res = await fetch("/api/memories/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      renderMemories(data.memories);
+    } catch (err) {
+      memoryError.textContent = `Could not delete memory: ${err.message}`;
+      memoryError.classList.remove("hidden");
+    }
+  }
+
   // ---------- Input ----------
   function autoResize() {
     inputEl.style.height = "auto";
@@ -294,8 +404,25 @@
   promptModal.addEventListener("click", (e) => {
     if (e.target === promptModal) closePromptModal();
   });
+
+  memoryBtn.addEventListener("click", openMemoryModal);
+  memoryClose.addEventListener("click", closeMemoryModal);
+  memoryDone.addEventListener("click", closeMemoryModal);
+  memoryAdd.addEventListener("click", addMemory);
+  memoryInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      addMemory();
+    }
+  });
+  memoryModal.addEventListener("click", (e) => {
+    if (e.target === memoryModal) closeMemoryModal();
+  });
+
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !promptModal.classList.contains("hidden")) closePromptModal();
+    if (e.key !== "Escape") return;
+    if (!promptModal.classList.contains("hidden")) closePromptModal();
+    if (!memoryModal.classList.contains("hidden")) closeMemoryModal();
   });
 
   // ---------- Boot ----------
