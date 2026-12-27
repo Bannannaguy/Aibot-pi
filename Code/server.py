@@ -10,7 +10,7 @@ Environment variables:
     KNOX_HOST         Interface to bind (default: 127.0.0.1, use 0.0.0.0 for LAN)
     KNOX_PORT         Port to listen on (default: 8765)
     OLLAMA_HOST       Ollama server URL (default: http://127.0.0.1:11434)
-    OLLAMA_KEEP_ALIVE How long Ollama keeps the model loaded (default: 30m)
+    OLLAMA_KEEP_ALIVE How long Ollama keeps the model loaded (default: -1, keep loaded)
 """
 
 import json
@@ -27,7 +27,17 @@ MODEL = os.environ.get("KNOX_MODEL", os.environ.get("AIBOT_MODEL", "qwen2.5:3b")
 HOST = os.environ.get("KNOX_HOST", os.environ.get("AIBOT_HOST", "127.0.0.1"))
 PORT = int(os.environ.get("KNOX_PORT", os.environ.get("AIBOT_PORT", "8765")))
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-KEEP_ALIVE = os.environ.get("OLLAMA_KEEP_ALIVE", "-1")
+def _parse_keep_alive(value):
+    """Ollama treats JSON strings as Go durations (needing a unit) and numbers
+    as seconds, so send bare integers like "-1" as numbers, not strings."""
+    value = value.strip()
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+KEEP_ALIVE = _parse_keep_alive(os.environ.get("OLLAMA_KEEP_ALIVE", "-1"))
 # Keep the prompt (prefix cache) loaded and cap response length for faster
 # time-to-first-token and quicker TTS-friendly replies.
 MODEL_OPTIONS = {"num_ctx": 4096, "num_predict": 160}
