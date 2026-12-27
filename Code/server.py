@@ -7,7 +7,7 @@ Then open http://127.0.0.1:8765 in a browser.
 
 Environment variables:
     KNOX_MODEL          Ollama model to use (default: qwen2.5:3b)
-    KNOX_DECISION_MODEL Ollama model for ambiguous memory decisions (default: qwen2.5:0.5b)
+    KNOX_DECISION_MODEL Ollama model for memory/mood decisions (default: qwen2.5:0.5b)
     KNOX_HOST           Interface to bind (default: 127.0.0.1, use 0.0.0.0 for LAN)
     KNOX_PORT           Port to listen on (default: 8765)
     OLLAMA_HOST         Ollama server URL (default: http://127.0.0.1:11434)
@@ -55,7 +55,6 @@ MOOD_MIN = -5
 MOOD_MAX = 5
 DEFAULT_MOOD = 0
 MAX_MEMORIES = 200
-MAX_SHORT_TERM_MEMORIES = 10
 MAX_INJECTED_MEMORIES = 6
 MEMORY_MAX_CHARS = 300
 MEMORY_CATEGORIES = ("short_term", "personal", "preferences", "routine", "general")
@@ -330,18 +329,9 @@ def heuristic_memory_category(text):
     return category if category != DEFAULT_MEMORY_CATEGORY else None
 
 
-_GREETING_ONLY_RE = re.compile(
-    r"^\s*(?:hi|hello|hey|howdy|yo|good morning|good afternoon|good evening|"
-    r"good night|bye|goodbye|thanks|thank you|thx|cheers)\b",
-    re.IGNORECASE,
-)
-
-
 def guess_memory_category(text):
     """Keyword fallback used when the decision model cannot be reached."""
     lower = str(text).casefold()
-    if _GREETING_ONLY_RE.match(lower):
-        return "short_term"
     if re.search(
         r"\b(today|tonight|tomorrow|right now|currently|this week|this weekend|"
         r"remind|reminder|todo|to-do|working on|need to|plan to|planning to|"
@@ -400,7 +390,6 @@ def load_memories():
         pass
     except (OSError, ValueError):
         print(f"Warning: could not read memories from {MEMORY_FILE}")
-    memories, _ = _trim_short_term(memories)
     with lock:
         state["memories"] = memories[-MAX_MEMORIES:]
     return len(state["memories"])
@@ -411,25 +400,6 @@ def list_memories():
         return [dict(m) for m in state["memories"]]
 
 
-def _trim_short_term(memories):
-    """Keep only the newest MAX_SHORT_TERM_MEMORIES short-term entries."""
-    short_indices = [
-        i for i, m in enumerate(memories) if m.get("category") == "short_term"
-    ]
-    overflow = len(short_indices) - MAX_SHORT_TERM_MEMORIES
-    if overflow <= 0:
-        return list(memories), []
-    drop = set(short_indices[:overflow])
-    kept = []
-    removed = []
-    for i, memory in enumerate(memories):
-        if i in drop:
-            removed.append(memory)
-        else:
-            kept.append(memory)
-    return kept, removed
-
-
 def add_memory(text, category=None):
     text = " ".join(str(text).split()).strip().strip("\"'").strip()
     if not text:
@@ -437,19 +407,15 @@ def add_memory(text, category=None):
     text = text[:MEMORY_MAX_CHARS].rstrip()
     category = normalize_category(category) or guess_memory_category(text)
     key = text.casefold()
-    removed = []
     with lock:
         if any(m["text"].casefold() == key for m in state["memories"]):
             return False
         state["memories"].append(
             {"text": text, "category": category, "created": _now_iso()}
         )
-        state["memories"], removed = _trim_short_term(state["memories"])
         state["memories"] = state["memories"][-MAX_MEMORIES:]
         _write_memories(state["memories"])
     print(f"Memory saved [{category}]: {text}")
-    for old in removed:
-        print(f"Short-term memory expired: {old['text']}")
     return True
 
 
@@ -554,7 +520,7 @@ DECISION_SYSTEM_PROMPT = (
     "save=true only for lasting facts, preferences, routines, personal "
     "details, or current tasks/plans about the user. save=false for questions, "
     "commands, greetings, thanks, compliments, insults, or small talk.\n"
-    "category: short_term=current task, plan, or greeting today/soon; personal=name, "
+    "category: short_term=current task or plan today/soon; personal=name, "
     "age, location, family, pets, job, health; preferences=likes, dislikes, "
     "favorites; routine=recurring habits or schedules; general=other lasting "
     "fact.\n"
@@ -562,7 +528,8 @@ DECISION_SYSTEM_PROMPT = (
 )
 
 _SOCIAL_ONLY_RE = re.compile(
-    r"^\s*(?:ok|okay|cool|nice|great|awesome)\b",
+    r"^\s*(?:thanks|thank you|thx|cheers|hi|hello|hey|good morning|good night|"
+    r"bye|goodbye|ok|okay|cool|nice|great|awesome)\b",
     re.IGNORECASE,
 )
 _QUESTION_START_RE = re.compile(
@@ -636,7 +603,7 @@ def heuristic_decision(text):
 CATEGORY_SYSTEM_PROMPT = (
     "You classify one saved memory about the user into exactly one category.\n"
     "- short_term: temporary context, current activity/task, immediate plans, "
-    "reminders, greetings/small talk, one-time things happening today or soon\n"
+    "reminders, one-time things happening today or soon\n"
     "- personal: identity and personal details (name, age, location, family, "
     "pets, work, health, background)\n"
     "- preferences: likes, dislikes, favorites, preferred settings or styles\n"
@@ -743,11 +710,7 @@ def decide_memory(text, recent_messages=None):
 
 
 def classify_memory_category(text):
-    """Pick a category, using keywords first and the decision model only for
-    ambiguous memories."""
-    guessed = guess_memory_category(text)
-    if guessed != DEFAULT_MEMORY_CATEGORY:
-        return refine_memory_category(text, guessed)
+    """Use the decision model to pick a category for an explicit memory."""
     data = _call_decision_model(
         CATEGORY_SYSTEM_PROMPT,
         f"Memory: {str(text).strip()[:1000]}",
@@ -757,14 +720,15 @@ def classify_memory_category(text):
             data.get("category") or data.get("memory_category")
         )
         return resolve_memory_category(text, category)
-    return DEFAULT_MEMORY_CATEGORY
+    return guess_memory_category(text)
 
 
 def save_heuristic_memory(user_text):
     """Save a clear explicit/preference/routine fact immediately."""
     decision = heuristic_decision(user_text)
     if decision and decision["save"] and decision["text"]:
-        return add_memory(decision["text"], decision["category"])
+        add_memory(decision["text"], decision["category"])
+        return True
     return False
 
 

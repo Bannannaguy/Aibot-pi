@@ -7,4 +7,4 @@ Code/mood.json.tmp
 __pycache__/
 *.pyc
 *.pyo
-RELEASE_NOTES.txt
+RELEASE_NOTES.md
