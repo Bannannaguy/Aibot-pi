@@ -25,6 +25,7 @@
           <span id="statusText">ONLINE</span>
         </span>
         <span class="chip" id="modelChip">MODEL: ...</span>
+        <span class="chip mood-chip mood-zero" id="moodChip" title="Knox's mood (-5 mad to +5 happy)">MOOD: 0 NEUTRAL</span>
         <button class="btn ghost" id="memoryBtn" type="button">MEMORIES</button>
         <button class="btn ghost" id="promptBtn" type="button">SYSTEM PROMPT</button>
         <button class="btn ghost danger" id="resetBtn" type="button">NEW SESSION</button>
@@ -85,14 +86,24 @@
         <button class="icon-btn" id="memoryClose" type="button" aria-label="Close">&times;</button>
       </div>
       <p class="modal-hint">
-        Stored in Code/memories.json and pulled into the chat when the current
-        message mentions matching words. Say "remember ..." or let Knox save
-        facts with a hidden [REMEMBER: ...] tag.
+        Stored in Code/memories.json. A decision model automatically saves and
+        classifies lasting facts from chat into five categories: short-term,
+        personal, preferences, routine, and general. Relevant memories are
+        pulled into the conversation when matching words appear.
       </p>
       <div class="memory-add">
         <textarea id="memoryInput" class="memory-input" rows="2" placeholder="Add a memory...&#10;e.g. User's dog is named Max"></textarea>
+        <select id="memoryCategory" class="memory-category-select" aria-label="Memory category">
+          <option value="">AUTO-CLASSIFY</option>
+          <option value="short_term">SHORT-TERM</option>
+          <option value="personal">PERSONAL</option>
+          <option value="preferences">PREFERENCES</option>
+          <option value="routine">ROUTINE</option>
+          <option value="general">GENERAL</option>
+        </select>
         <button class="btn primary" id="memoryAdd" type="button">ADD</button>
       </div>
+      <div class="memory-filters" id="memoryFilters"></div>
       <div class="memory-list" id="memoryList"></div>
       <p class="modal-error hidden" id="memoryError"></p>
       <div class="modal-actions">

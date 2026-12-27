@@ -9,6 +9,7 @@
   const statusDot = $("statusDot");
   const statusText = $("statusText");
   const modelChip = $("modelChip");
+  const moodChip = $("moodChip");
 
   const promptBtn = $("promptBtn");
   const promptModal = $("promptModal");
@@ -21,14 +22,30 @@
   const memoryBtn = $("memoryBtn");
   const memoryModal = $("memoryModal");
   const memoryInput = $("memoryInput");
+  const memoryCategory = $("memoryCategory");
   const memoryAdd = $("memoryAdd");
+  const memoryFilters = $("memoryFilters");
   const memoryList = $("memoryList");
   const memoryClose = $("memoryClose");
   const memoryDone = $("memoryDone");
   const memoryError = $("memoryError");
 
+  const MEMORY_CATEGORIES = [
+    { key: "short_term", label: "SHORT-TERM" },
+    { key: "personal", label: "PERSONAL" },
+    { key: "preferences", label: "PREFERENCES" },
+    { key: "routine", label: "ROUTINE" },
+    { key: "general", label: "GENERAL" },
+  ];
+  const CATEGORY_LABELS = Object.fromEntries(
+    MEMORY_CATEGORIES.map((c) => [c.key, c.label])
+  );
+
   let systemPrompt = "";
   let busy = false;
+  let memoryItems = [];
+  let memoryFilter = "all";
+  let moodTimers = [];
 
   // ---------- Rendering ----------
   function escapeHtml(str) {
@@ -119,6 +136,45 @@
     statusText.textContent = "OFFLINE";
   }
 
+  // ---------- Mood ----------
+  function fallbackMoodLabel(value) {
+    if (value <= -4) return "furious";
+    if (value <= -2) return "angry";
+    if (value === -1) return "annoyed";
+    if (value === 0) return "neutral";
+    if (value <= 2) return "pleased";
+    if (value <= 4) return "happy";
+    return "delighted";
+  }
+
+  function updateMood(value, label) {
+    let mood = Number(value);
+    if (!Number.isFinite(mood)) mood = 0;
+    mood = Math.max(-5, Math.min(5, Math.round(mood)));
+    const sign = mood > 0 ? "+" : "";
+    const textLabel = (label || fallbackMoodLabel(mood)).toUpperCase();
+    moodChip.textContent = `MOOD: ${sign}${mood} ${textLabel}`;
+    moodChip.classList.remove("mood-pos", "mood-neg", "mood-zero");
+    moodChip.classList.add(mood > 0 ? "mood-pos" : mood < 0 ? "mood-neg" : "mood-zero");
+    moodChip.title = `Knox's mood: ${sign}${mood} (-5 mad to +5 happy)`;
+  }
+
+  async function refreshMood() {
+    try {
+      const res = await fetch("/api/mood", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      updateMood(data.mood, data.label);
+    } catch (_) {}
+  }
+
+  function scheduleMoodRefresh() {
+    for (const timer of moodTimers) clearTimeout(timer);
+    moodTimers = [1500, 3500, 6000, 10000].map((delay) =>
+      setTimeout(refreshMood, delay)
+    );
+  }
+
   // ---------- API ----------
   async function loadState() {
     try {
@@ -127,6 +183,7 @@
       const data = await res.json();
       systemPrompt = data.system_prompt || "";
       modelChip.textContent = `MODEL: ${(data.model || "unknown").toUpperCase()}`;
+      updateMood(data.mood, data.mood_label);
 
       messagesEl.innerHTML = "";
       if (data.history && data.history.length) {
@@ -222,6 +279,7 @@
     } finally {
       reply.bubble.classList.remove("cursor-blink");
       setBusy(false);
+      if (!failed) scheduleMoodRefresh();
       inputEl.focus();
     }
   }
@@ -280,22 +338,65 @@
   }
 
   // ---------- Memories modal ----------
+  function categoryLabel(category) {
+    return CATEGORY_LABELS[category] || CATEGORY_LABELS.general;
+  }
+
+  function renderMemoryFilters(memories) {
+    memoryFilters.innerHTML = "";
+    const filters = [{ key: "all", label: "ALL" }, ...MEMORY_CATEGORIES];
+    for (const filter of filters) {
+      const count =
+        filter.key === "all"
+          ? memories.length
+          : memories.filter((m) => (m.category || "general") === filter.key).length;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "memory-filter" + (memoryFilter === filter.key ? " active" : "");
+      btn.textContent = `${filter.label} (${count})`;
+      btn.addEventListener("click", () => {
+        memoryFilter = filter.key;
+        renderMemories(memoryItems);
+      });
+      memoryFilters.appendChild(btn);
+    }
+  }
+
   function renderMemories(memories) {
+    memoryItems = memories || [];
+    renderMemoryFilters(memoryItems);
     memoryList.innerHTML = "";
-    if (!memories || !memories.length) {
+    const visible =
+      memoryFilter === "all"
+        ? memoryItems
+        : memoryItems.filter((m) => (m.category || "general") === memoryFilter);
+    if (!visible.length) {
       const empty = document.createElement("p");
       empty.className = "memory-empty";
-      empty.textContent = "No memories saved yet.";
+      empty.textContent = memoryItems.length
+        ? "No memories in this category."
+        : "No memories saved yet.";
       memoryList.appendChild(empty);
       return;
     }
-    for (const mem of memories) {
+    for (const mem of visible) {
       const item = document.createElement("div");
       item.className = "memory-item";
+
+      const content = document.createElement("div");
+      content.className = "memory-content";
+
+      const category = mem.category || "general";
+      const tag = document.createElement("span");
+      tag.className = `memory-cat cat-${category}`;
+      tag.textContent = categoryLabel(category);
 
       const text = document.createElement("span");
       text.className = "memory-text";
       text.textContent = mem.text;
+
+      content.appendChild(tag);
+      content.appendChild(text);
 
       const del = document.createElement("button");
       del.className = "icon-btn";
@@ -305,7 +406,7 @@
       del.innerHTML = "&times;";
       del.addEventListener("click", () => deleteMemory(mem.text));
 
-      item.appendChild(text);
+      item.appendChild(content);
       item.appendChild(del);
       memoryList.appendChild(item);
     }
@@ -326,6 +427,8 @@
 
   function openMemoryModal() {
     memoryInput.value = "";
+    memoryCategory.value = "";
+    memoryFilter = "all";
     memoryError.classList.add("hidden");
     memoryModal.classList.remove("hidden");
     loadMemories();
@@ -345,14 +448,16 @@
     }
     memoryAdd.disabled = true;
     try {
+      const category = memoryCategory.value;
       const res = await fetch("/api/memories", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, category }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       memoryInput.value = "";
+      memoryCategory.value = "";
       memoryError.classList.add("hidden");
       renderMemories(data.memories);
     } catch (err) {
