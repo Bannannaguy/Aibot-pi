@@ -1,6 +1,9 @@
 # Aibot-pi
 
-A port of my previous AI bot project to the Pi 5 for better performance.
+a rebuld of my old project ai bot based on a rassberry pi it has been built up from scratch for a pi 5
+
+
+run these commands to get the dependancies
 
 Roleplay chat with a browser-based sci-fi interface and a roleplay system prompt.
 
@@ -39,6 +42,30 @@ keeps the last 30 messages of chat history for context.
 - `Code/static/` — sci-fi HTML/CSS/JS interface
 - `Code/prompts/system_prompt.txt` — roleplay base prompt
 
-## Voice (planned)
+VOICE dependancies(not implamented yet)
+sudo apt update
+sudo apt install -y git python3-venv python3-pip alsa-utils
 
-You will need to get Piper and faster-whisper. Instructions will be written when done with the project.
+mkdir -p ~/Documents
+cd ~/Documents
+git clone https://github.com/Bannannaguy/Aibot-pi.git
+cd Aibot-pi
+
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install piper-tts faster-whisper
+
+sudo apt update
+sudo apt install -y git python3-venv python3-pip alsa-utils
+
+mkdir -p ~/Documents
+cd ~/Documents
+git clone https://github.com/Bannannaguy/Aibot-pi.git
+cd Aibot-pi
+
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install piper-tts faster-whisper
+
