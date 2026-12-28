@@ -52,6 +52,10 @@ from knox import (  # noqa: E402
 _init_lock = threading.Lock()
 _initialized = False
 
+# Set when the web page's MIC button is pressed (handled by /api/voice/listen).
+_mic_lock = threading.Lock()
+_mic_pressed = False
+
 
 def initialize():
     """Load saved prompt, memories, and mood from disk (only once).
@@ -197,6 +201,27 @@ def get_state():
     """Return all state the web page needs (model, prompt, history, mood)."""
     initialize()
     return backend.get_state_payload()
+
+
+# ---- Microphone button -----------------------------------------------------
+def _Mic_mark_pressed():
+    """Remember that the MIC button was pressed."""
+    global _mic_pressed
+    with _mic_lock:
+        _mic_pressed = True
+
+
+def Mic_pressed():
+    """Return True once if the MIC button was pressed, then reset."""
+    global _mic_pressed
+    with _mic_lock:
+        if not _mic_pressed:
+            return False
+        _mic_pressed = False
+        return True
+
+
+mic_pressed = Mic_pressed
 
 
 # ---- Text-to-speech (Piper) ------------------------------------------------

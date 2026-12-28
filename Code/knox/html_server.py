@@ -191,6 +191,7 @@ class Handler(BaseHTTPRequestHandler):
 
         import server
 
+        server._Mic_mark_pressed()
         try:
             text = server.Whisper_listen(seconds=seconds)
         except Exception as exc:

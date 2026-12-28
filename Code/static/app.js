@@ -49,6 +49,7 @@
   let systemPrompt = "";
   let busy = false;
   let recording = false;
+  let micPressed = false;
   let voiceEnabled = localStorage.getItem("knox.voice") !== "0";
   let memoryItems = [];
   let memoryFilter = "all";
@@ -142,6 +143,13 @@
     promptBtn.disabled = value;
     statusDot.className = "dot" + (value ? " busy" : "");
     statusText.textContent = value ? "RECEIVING..." : "ONLINE";
+  }
+
+  function mic_pressed() {
+    // Returns true once after the MIC button was pressed, then resets.
+    if (!micPressed) return false;
+    micPressed = false;
+    return true;
   }
 
   function updateVoiceButton() {
@@ -618,7 +626,10 @@
   });
 
   sendBtn.addEventListener("click", sendMessage);
-  micBtn.addEventListener("click", listenMessage);
+  micBtn.addEventListener("click", () => {
+    micPressed = true;
+    listenMessage();
+  });
   voiceBtn.addEventListener("click", () => {
     voiceEnabled = !voiceEnabled;
     localStorage.setItem("knox.voice", voiceEnabled ? "1" : "0");
@@ -655,6 +666,7 @@
   });
 
   // ---------- Boot ----------
+  window.mic_pressed = mic_pressed;
   updateVoiceButton();
   loadState();
   inputEl.focus();
