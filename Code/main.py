@@ -88,6 +88,10 @@ def main():
     # Discover and start enabled plug-in modules (Piper, Whisper, camera, etc.).
     server.Modules_start()
 
+    # Load speech-to-text (Whisper) and text-to-speech (Piper).
+    server.Whisper_start()
+    server.Piper_start()
+
     # Keep handling web requests until the user presses Ctrl+C.
     try:
         server.Server_serve(web_server)
