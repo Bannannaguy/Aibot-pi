@@ -238,22 +238,35 @@ voices/                local Piper voice models (not committed)
 ## Examples
 
 ```bash
-.venv/bin/python Code/examples/chat_example.py
-.venv/bin/python Code/examples/tts_example.py
-.venv/bin/python Code/examples/stt_example.py recording.wav
-.venv/bin/python Code/examples/voice_chat_example.py question.wav
-.venv/bin/python Code/examples/arduino_style_example.py
+sudo apt update
+sudo apt install -y git python3-venv python3-pip alsa-utils
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install piper-tts faster-whisper
 ```
 
-## Troubleshooting
+STT uses `arecord` (recording) and TTS uses `aplay`, both from `alsa-utils`.
+The default Piper voice is `voices/glados/glados_piper_medium.onnx`; change it
+with the `KNOX_VOICE` environment variable.
 
-- **Ollama connection error** — make sure `ollama serve` is running and the
-  models are pulled.
-- **Piper voice file not found** — place the voice at
-  `voices/glados/glados_piper_medium.onnx` or set `KNOX_VOICE`.
-- **`arecord` or `aplay` not found** — install ALSA tools with
-  `sudo apt install alsa-utils`.
-- **Microphone not detected** — check `arecord -l` and set
-  `KNOX_RECORD_DEVICE` (for example `plughw:1,0`).
-- **First Whisper transcription is slow** — the model is downloaded on first
-  use and cached; use `KNOX_WHISPER_MODEL=tiny.en` for a smaller model.
+## Voice chat
+
+In the web interface:
+
+- **MIC** records from the microphone with `Whisper_listen()` and sends the transcription.
+- **VOICE: ON/OFF** speaks Knox's replies aloud with `Piper_speak()`.
+
+From Python, use the named functions:
+
+```python
+server.Ollama_start()
+server.Whisper_start()
+server.Piper_start()
+
+reply = server.Ollama_chat("Hello Knox")
+server.Piper_speak(reply)
+
+heard, reply = server.listen_and_reply("question.wav")
+```
+
