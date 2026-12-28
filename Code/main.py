@@ -36,19 +36,18 @@ def print_reply(reply):
     print(f"Knox: {reply}")
 
 
-# ---- STT / TTS placeholders ------------------------------------------------
 def mic_pressed():
     """Return True once if the MIC button was pressed, then reset."""
     return server.Mic_pressed()
 
 
 def take_speech():
-    """STT placeholder: record from the microphone and return text."""
+    """Record from the microphone and return the recognized text."""
     return server.Whisper_listen()
 
 
 def speak_reply(reply):
-    """TTS placeholder: speak Knox's reply out loud."""
+    """Speak Knox's reply out loud."""
     return server.Piper_speak(reply)
 
 
@@ -57,14 +56,13 @@ feed_text = send_text
 
 
 def chat_loop():
-    """Very simple chat loop: start Ollama, take text or speech, send it, reply."""
+    """Simple loop: start Ollama, take text or speech, send it, reply."""
     server.Ollama_start()
     server.Whisper_start()
     server.Piper_start()
     while True:
         try:
             if mic_pressed():
-                # MIC button was pressed: listen with Whisper.
                 print("Listening...")
                 text = take_speech()
             else:
@@ -81,24 +79,20 @@ def chat_loop():
 
 def main():
     """Start the Knox web interface and keep it running until Ctrl+C."""
-    # Start Ollama first so the model is ready before the web server opens.
-    server.Ollama_start()
-
     # Prepare saved state and the web server.
     web_server = server.Server_start()
 
+    # Make sure Ollama is running and load the chat model.
+    server.Ollama_start()
+
     # Discover and start enabled plug-in modules (Piper, Whisper, camera, etc.).
     server.Modules_start()
-
-    # STT placeholder: server.Whisper_start()
-    # TTS placeholder: server.Piper_start()
 
     # Keep handling web requests until the user presses Ctrl+C.
     try:
         server.Server_serve(web_server)
     except KeyboardInterrupt:
         print("\nShutting down.")
-    finally:
         server.Modules_stop()
         server.Server_stop(web_server)
 
