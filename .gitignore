@@ -9,3 +9,4 @@ __pycache__/
 *.pyc
 *.pyo
 RELEASE_NOTES.md
+/home/tyler/Documents/Aibot-pi/Code/memories.json
