@@ -4,6 +4,7 @@ voices
 
 Code/memories.json.tmp
 Code/mood.json.tmp
+Code/recordings/
 __pycache__/
 *.pyc
 *.pyo

@@ -24,6 +24,8 @@ STATIC_DIR = config.STATIC_DIR
 #   POST /api/prompt     -> save a new system prompt
 #   POST /api/memories   -> add a memory
 #   POST /api/memories/delete -> remove a memory
+#   POST /api/voice/listen    -> record mic + transcribe with Whisper
+#   POST /api/voice/speak     -> speak text aloud with Piper
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -132,6 +134,10 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/memories/delete":
             text = str(data.get("text", "")).strip()
             self.send_json(backend.delete_memory(text))
+        elif route == "/api/voice/listen":
+            self.handle_listen(data)
+        elif route == "/api/voice/speak":
+            self.handle_speak(data)
         else:
             self.send_json({"error": "Not found"}, 404)
 
@@ -162,8 +168,51 @@ class Handler(BaseHTTPRequestHandler):
                 # The browser closed the tab or cancelled; ignore it quietly.
                 pass
 
-        for event in backend.stream_chat_response(text):
-            emit(event)
+        # Imported here (not at the top) because server.py imports this file.
+        # The main chat loop uses the simple Arduino-style Ollama_stream()
+        # function from server.py, which handles mood, memory, and history.
+        import server
+
+        try:
+            for piece in server.Ollama_stream(text):
+                emit({"delta": piece})
+        except Exception as exc:
+            emit({"error": str(exc)})
+            return
+        emit({"done": True})
+
+    def handle_listen(self, data):
+        """Record from the microphone and return the Whisper transcription."""
+        try:
+            seconds = int(data.get("seconds", 5))
+        except (TypeError, ValueError):
+            seconds = 5
+        seconds = max(1, min(30, seconds))
+
+        import server
+
+        try:
+            text = server.Whisper_listen(seconds=seconds)
+        except Exception as exc:
+            self.send_json({"error": f"Voice input failed: {exc}"}, 503)
+            return
+        self.send_json({"ok": True, "text": text})
+
+    def handle_speak(self, data):
+        """Speak text through the robot speakers using Piper."""
+        text = str(data.get("text", "")).strip()
+        if not text:
+            self.send_json({"error": "Text cannot be empty"}, 400)
+            return
+
+        import server
+
+        try:
+            server.Piper_speak(text)
+        except Exception as exc:
+            self.send_json({"error": f"Voice output failed: {exc}"}, 503)
+            return
+        self.send_json({"ok": True})
 
 
 def create_server():

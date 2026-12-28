@@ -1,7 +1,15 @@
-"""Ollama client: chat streaming, decision-model JSON calls, and warm-up."""
+"""Ollama client: chat streaming, decision-model JSON calls, and warm-up.
+
+Easy named functions in this file:
+    Ollama_start()  -> make sure Ollama is running and load the chat model
+    Ollama_stop()   -> unload Knox models from memory (does not stop Ollama)
+"""
 
 import json
 import re
+import shutil
+import subprocess
+import time
 
 import httpx
 import ollama
@@ -90,7 +98,10 @@ def ask_json_model(system_prompt, user_prompt):
 
 
 def warm_up_model():
-    """Preload the chat model into Ollama so the first reply is fast."""
+    """Preload the chat model into Ollama so the first reply is fast.
+
+    Returns True if the model loaded, or False if Ollama could not be reached.
+    """
     try:
         # Generating one token with an empty prompt forces Ollama to load the
         # model now instead of waiting for the user's first message.
@@ -101,5 +112,102 @@ def warm_up_model():
             options={**config.MODEL_OPTIONS, "num_predict": 1},
         )
         print(f"Model {config.MODEL} is loaded and ready.")
+        return True
     except Exception as exc:
         print(f"Warning: could not preload {config.MODEL} from Ollama: {exc}")
+        return False
+
+
+# ---- Simple Arduino-style named functions ----------------------------------
+def _ollama_is_running():
+    """Return True if the Ollama server answers, False otherwise."""
+    try:
+        # client.list() asks Ollama for its installed models. If Ollama is not
+        # running, this raises an exception and we return False.
+        client.list()
+        return True
+    except Exception:
+        return False
+
+
+def _launch_ollama_server():
+    """Start `ollama serve` in the background if the command is installed."""
+    ollama_program = shutil.which("ollama")
+    if not ollama_program:
+        print("Warning: 'ollama' command was not found on PATH.")
+        return False
+
+    print("Starting Ollama server in the background...")
+    try:
+        # Popen starts a program without waiting for it to finish. Sending its
+        # output to DEVNULL hides noisy logs, and start_new_session detaches it
+        # so it keeps running after this Python script ends.
+        subprocess.Popen(
+            [ollama_program, "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return True
+    except OSError as exc:
+        print(f"Warning: could not start Ollama: {exc}")
+        return False
+
+
+def Ollama_start(wait_seconds=15):
+    """Make sure Ollama is running and load Knox's chat model.
+
+    Call this once at the start of a script:
+
+        import server
+        server.Ollama_start()
+
+    Returns True if Ollama is ready, or False if it could not start.
+    """
+    if not _ollama_is_running():
+        if not _launch_ollama_server():
+            return False
+        # Wait for the background server to open its port. Check every half
+        # second until `wait_seconds` runs out.
+        deadline = time.time() + wait_seconds
+        while time.time() < deadline:
+            if _ollama_is_running():
+                break
+            time.sleep(0.5)
+        else:
+            print(f"Warning: Ollama did not respond after {wait_seconds} seconds.")
+            return False
+
+    # Ask Ollama to load the chat model into RAM now so the first chat is fast.
+    return warm_up_model()
+
+
+def Ollama_stop():
+    """Unload Knox's models from Ollama memory.
+
+    This does not shut down the Ollama service; it only frees RAM. The next
+    chat request or Ollama_start() loads the model again.
+
+    Returns True if both models unloaded without errors.
+    """
+    all_ok = True
+    # keep_alive=0 tells Ollama "do not keep this model loaded after this call".
+    for model_name in (config.MODEL, config.DECISION_MODEL):
+        try:
+            client.generate(
+                model=model_name,
+                prompt="",
+                keep_alive=0,
+                options={"num_predict": 1},
+            )
+        except Exception as exc:
+            print(f"Warning: could not unload {model_name}: {exc}")
+            all_ok = False
+    if all_ok:
+        print("Ollama models unloaded from memory.")
+    return all_ok
+
+
+# Lowercase aliases for people who prefer Python snake_case names.
+ollama_start = Ollama_start
+ollama_stop = Ollama_stop

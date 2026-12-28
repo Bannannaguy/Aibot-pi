@@ -236,6 +236,17 @@ html, body {
 }
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn.ghost.active {
+  border-color: var(--teal);
+  color: var(--teal);
+  box-shadow: inset 0 0 12px rgba(44, 245, 195, 0.2);
+}
+.btn.ghost.listening {
+  border-color: var(--amber);
+  color: var(--amber);
+  box-shadow: 0 0 16px rgba(255, 196, 90, 0.45);
+  animation: blink 1s ease-in-out infinite;
+}
 .btn.ghost.danger { border-color: rgba(255, 93, 122, 0.6); color: #ffb3c0; }
 .btn.ghost.danger:hover:not(:disabled) { background: rgba(120, 20, 40, 0.55); box-shadow: 0 0 18px rgba(255, 93, 122, 0.4); }
 .btn.primary {

@@ -25,6 +25,8 @@ class CameraModule(KnoxModule):
         # self.camera.start()
         # self.camera.capture_file(str(output_path))
         # self.camera.stop()
+        # NotImplementedError is a clear signal that this template still needs
+        # your camera code before it can be enabled.
         raise NotImplementedError("Add camera capture code for your hardware")
 
     def describe_scene(self):

@@ -14,6 +14,8 @@
   const modelChip = $("modelChip");
   const moodChip = $("moodChip");
 
+  const voiceBtn = $("voiceBtn");
+  const micBtn = $("micBtn");
   const promptBtn = $("promptBtn");
   const promptModal = $("promptModal");
   const promptInput = $("promptInput");
@@ -46,6 +48,8 @@
 
   let systemPrompt = "";
   let busy = false;
+  let recording = false;
+  let voiceEnabled = localStorage.getItem("knox.voice") !== "0";
   let memoryItems = [];
   let memoryFilter = "all";
   let moodPollTimer = null;
@@ -133,10 +137,68 @@
   function setBusy(value) {
     busy = value;
     sendBtn.disabled = value;
+    micBtn.disabled = value;
     resetBtn.disabled = value;
     promptBtn.disabled = value;
     statusDot.className = "dot" + (value ? " busy" : "");
     statusText.textContent = value ? "RECEIVING..." : "ONLINE";
+  }
+
+  function updateVoiceButton() {
+    voiceBtn.textContent = `VOICE: ${voiceEnabled ? "ON" : "OFF"}`;
+    voiceBtn.classList.toggle("active", voiceEnabled);
+    voiceBtn.title = voiceEnabled
+      ? "Knox's replies are spoken out loud"
+      : "Click to speak Knox's replies out loud";
+  }
+
+  function speakReply(text) {
+    // Fire-and-forget: speak in the background so the chat stays responsive.
+    fetch("/api/voice/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }).catch(() => {});
+  }
+
+  async function listenMessage() {
+    if (busy || recording) return;
+    recording = true;
+    micBtn.disabled = true;
+    micBtn.textContent = "LISTENING";
+    micBtn.classList.add("listening");
+    statusDot.className = "dot busy";
+    statusText.textContent = "LISTENING...";
+
+    let heard = "";
+    try {
+      const res = await fetch("/api/voice/listen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seconds: 5 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      heard = (data.text || "").trim();
+      if (!heard) throw new Error("No speech recognized. Try again.");
+    } catch (err) {
+      addMessage("assistant", `Voice input failed: ${err.message}`, { error: true });
+    } finally {
+      recording = false;
+      micBtn.disabled = false;
+      micBtn.textContent = "MIC";
+      micBtn.classList.remove("listening");
+      if (!busy) {
+        statusDot.className = "dot";
+        statusText.textContent = "ONLINE";
+      }
+    }
+
+    if (heard) {
+      inputEl.value = heard;
+      autoResize();
+      await sendMessage();
+    }
   }
 
   function setOffline() {
@@ -332,6 +394,7 @@
       reply.bubble.classList.remove("cursor-blink");
       setBusy(false);
       if (!failed) {
+        if (voiceEnabled && full.trim()) speakReply(full);
         refreshMood();
         scheduleMoodRefresh();
       }
@@ -555,6 +618,12 @@
   });
 
   sendBtn.addEventListener("click", sendMessage);
+  micBtn.addEventListener("click", listenMessage);
+  voiceBtn.addEventListener("click", () => {
+    voiceEnabled = !voiceEnabled;
+    localStorage.setItem("knox.voice", voiceEnabled ? "1" : "0");
+    updateVoiceButton();
+  });
   resetBtn.addEventListener("click", resetSession);
 
   promptBtn.addEventListener("click", openPromptModal);
@@ -586,6 +655,7 @@
   });
 
   // ---------- Boot ----------
+  updateVoiceButton();
   loadState();
   inputEl.focus();
 })();

@@ -17,6 +17,33 @@ PROMPT_FILE = CODE_DIR / "prompts" / "system_prompt.txt"
 MEMORY_FILE = CODE_DIR / "memories.json"
 MOOD_FILE = CODE_DIR / "mood.json"
 
+# ---- Voice settings (STT and TTS) ------------------------------------------
+# Text-to-speech voice file (Piper .onnx model).
+# You can override it with the KNOX_VOICE environment variable.
+_voice_env = os.environ.get(
+    "KNOX_VOICE", "voices/glados/glados_piper_medium.onnx"
+)
+VOICE_FILE = Path(_voice_env).expanduser()
+# A relative path is resolved from the project folder, so running the script
+# from any working directory still finds the voice.
+if not VOICE_FILE.is_absolute():
+    VOICE_FILE = PROJECT_DIR / VOICE_FILE
+
+# Speech-to-text settings for faster-whisper.
+# "base" is a good balance of speed and accuracy on a Raspberry Pi.
+WHISPER_MODEL = os.environ.get("KNOX_WHISPER_MODEL", "base")
+WHISPER_DEVICE = os.environ.get("KNOX_WHISPER_DEVICE", "cpu")
+# int8 uses less RAM and is faster on the Pi CPU.
+WHISPER_COMPUTE_TYPE = os.environ.get("KNOX_WHISPER_COMPUTE_TYPE", "int8")
+
+# Optional microphone device name for arecord (for example "plughw:1,0").
+# Leave unset to use the system default recording device.
+RECORD_DEVICE = os.environ.get("KNOX_RECORD_DEVICE") or None
+
+# Folder where microphone recordings are saved by default.
+RECORDINGS_DIR = CODE_DIR / "recordings"
+DEFAULT_RECORDING_FILE = RECORDINGS_DIR / "recording.wav"
+
 
 def _parse_keep_alive(value):
     """Ollama treats JSON strings as Go durations (needing a unit) and numbers

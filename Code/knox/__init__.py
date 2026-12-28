@@ -6,6 +6,8 @@ Modules:
     memory       - categorized memory storage and retrieval
     ollama       - Ollama chat and decision-model client
     backend      - high-level functions for chat, memory, mood, and prompt state
+    tts          - text-to-speech with Piper
+    stt          - speech-to-text with Whisper (faster-whisper)
     modules      - plug-in modules (cameras, Piper, Whisper, etc.)
     html_server  - HTML/API web server around the backend
 """
@@ -20,6 +22,8 @@ __all__ = [
     "memory",
     "ollama",
     "backend",
+    "tts",
+    "stt",
     "modules",
     "html_server",
 ]

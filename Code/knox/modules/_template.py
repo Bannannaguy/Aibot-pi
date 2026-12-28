@@ -35,4 +35,6 @@ class MyModule(KnoxModule):
         self.started = False
 
 
+# The loader looks for a variable named MODULE in every module file. This one
+# line is what actually plugs the class above into Knox.
 MODULE = MyModule()

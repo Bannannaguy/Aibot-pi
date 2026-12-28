@@ -1,51 +1,79 @@
 #!/usr/bin/env python3
-"""Knox entry point.
+"""Knox main entry point.
 
 Run:
     .venv/bin/python Code/main.py
 Then open http://127.0.0.1:8765 in a browser.
+
+This is the main program loop. It only calls the simple Arduino-style
+functions from `server.py`.
 """
 
 import sys
-import threading
 from pathlib import Path
 
-# Python looks for importable packages in sys.path. Running `python Code/main.py`
-# puts Code/ on that path automatically, but adding it here also lets other
-# scripts import this file from a different working directory.
+# Add Code/ to Python's import path so `import server` works from any folder.
 CODE_DIR = Path(__file__).resolve().parent
 if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
 
-# noqa: E402 tells linters "the import is intentionally after sys.path setup".
-from knox import backend, config, html_server, modules, ollama  # noqa: E402
+# `server` gives us all the easy functions: Ollama_start(), Server_start(), etc.
+import server  # noqa: E402
+
+
+def take_text():
+    """Take one line of text from the user."""
+    return input("You: ").strip()
+
+
+def send_text(text):
+    """Send text to Ollama and return the reply."""
+    return server.Ollama_chat(text)
+
+
+def print_reply(reply):
+    """Print Knox's reply."""
+    print(f"Knox: {reply}")
+
+
+# Keep the old name as a simple alias.
+feed_text = send_text
+
+
+def chat_loop():
+    """Very simple text loop: start Ollama, take text, send it, print reply."""
+    server.Ollama_start()
+    while True:
+        text = take_text()
+        if not text:
+            break
+        reply = send_text(text)
+        print_reply(reply)
 
 
 def main():
-    # 1. Load saved prompt, memories, and mood from disk.
-    summary = backend.initialize()
-    # 2. Discover and start any enabled add-on modules (Piper, Whisper, etc.).
-    modules.initialize_modules(backend)
-    # 3. Create the web server. create_server() does not start listening yet.
-    server = html_server.create_server()
-    # 4. Preload the Ollama model in the background so the first reply is fast.
-    #    daemon=True lets Python exit even if this warm-up is still running.
-    threading.Thread(target=ollama.warm_up_model, daemon=True).start()
-    print(f"KNOX web interface running at http://{config.HOST}:{config.PORT}")
-    print(
-        f"Model: {config.MODEL}  Decision model: {config.DECISION_MODEL}  "
-        f"({summary['memories']} memories loaded, mood {summary['mood']:+d}, "
-        "Ctrl+C to stop)"
-    )
+    """Start the Knox web interface and keep it running until Ctrl+C."""
+    # Prepare saved state and the web server.
+    web_server = server.Server_start()
+
+    # Make sure Ollama is running and load the chat model.
+    server.Ollama_start()
+
+    # Discover and start enabled plug-in modules (Piper, Whisper, camera, etc.).
+    server.Modules_start()
+
+    # Keep handling web requests until the user presses Ctrl+C.
     try:
-        # serve_forever() blocks here and handles requests until Ctrl+C.
-        server.serve_forever()
+        server.Server_serve(web_server)
     except KeyboardInterrupt:
         print("\nShutting down.")
-        modules.shutdown_modules()
-        server.server_close()
+        server.Modules_stop()
+        server.Server_stop(web_server)
 
 
-# This check is true only when the file is run directly (not when imported).
+# This check is true only when this file is run directly, not when imported.
 if __name__ == "__main__":
-    main()
+    if "--chat" in sys.argv:
+        chat_loop()
+    else:
+        main()

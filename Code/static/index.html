@@ -26,6 +26,7 @@
         </span>
         <span class="chip" id="modelChip">MODEL: ...</span>
         <span class="chip mood-chip mood-zero" id="moodChip" title="Knox's mood (-5 mad to +5 happy)">MOOD: 0 NEUTRAL</span>
+        <button class="btn ghost active" id="voiceBtn" type="button" title="Speak Knox's replies out loud">VOICE: ON</button>
         <button class="btn ghost" id="memoryBtn" type="button">MEMORIES</button>
         <button class="btn ghost" id="promptBtn" type="button">SYSTEM PROMPT</button>
         <button class="btn ghost danger" id="resetBtn" type="button">NEW SESSION</button>
@@ -51,6 +52,9 @@
           spellcheck="true"
         ></textarea>
       </div>
+      <button class="btn ghost" id="micBtn" type="button" title="Talk to Knox using the microphone">
+        MIC
+      </button>
       <button class="btn primary" id="sendBtn" type="button">
         TRANSMIT
         <span class="btn-glyph" aria-hidden="true">&#9654;</span>

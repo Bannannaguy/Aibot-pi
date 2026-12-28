@@ -48,8 +48,11 @@ def _now_iso():
 
 
 def normalize_category(value):
+    """Turn variants like 'Short-Term' or 'prefs' into a standard key."""
     if value is None:
         return None
+    # re.sub replaces whitespace/hyphens with "_", so "short term" matches
+    # the "short_term" key used everywhere else.
     key = re.sub(r"[\s\-]+", "_", str(value).strip().strip("\"'").casefold())
     return _CATEGORY_ALIASES.get(key)
 
@@ -184,6 +187,9 @@ def delete_memory(text):
     return changed
 
 
+# re.compile() builds a reusable pattern. The leading r means "raw string", so
+# backslashes are passed to the regex engine instead of being escaped by Python.
+# \b marks a word boundary, so "now" matches a whole word, not "know".
 _ONE_TIME_RE = re.compile(
     r"\b(today|tonight|tomorrow|right now|currently|this week|this weekend|now)\b",
     re.IGNORECASE,
@@ -206,7 +212,11 @@ def refine_memory_category(text, category):
 
 
 def resolve_memory_category(text, model_category=None):
-    """Use strong keyword signals first, then the model's category."""
+    """Use strong keyword signals first, then the model's category.
+
+    Keywords come first because they are instant and predictable. The model's
+    answer is only used when no keyword clearly matches.
+    """
     guessed = guess_memory_category(text)
     if guessed != config.DEFAULT_MEMORY_CATEGORY:
         return refine_memory_category(text, guessed)
@@ -224,7 +234,12 @@ _GREETING_ONLY_RE = re.compile(
 
 
 def guess_memory_category(text):
-    """Keyword fallback used when the decision model cannot be reached."""
+    """Keyword fallback used when the decision model cannot be reached.
+
+    Order matters: short-term patterns are checked before routine/preferences
+    so phrases like "today I feel like..." land in short_term.
+    """
+    # Search lowercase text so "Today" and "today" behave the same.
     lower = str(text).casefold()
     if _GREETING_ONLY_RE.match(lower):
         return "short_term"
@@ -339,11 +354,15 @@ _REMEMBER_GUARD_WORDS = frozenset(
 
 def extract_remember_fact(text):
     """Return a fact from an explicit 'remember ...' instruction, if any."""
+    # Questions are not save commands ("do you remember my name?").
     if str(text).rstrip().endswith("?"):
         return None
+    # match.group(1) is the captured text inside the regex's last parentheses.
     match = _REMEMBER_RE.search(str(text))
     if not match:
         return None
+    # Look at the word just before "remember". "Can you remember..." is a
+    # question/request, not an instruction to store a fact, so skip it.
     before = str(text)[: match.start()].strip().lower()
     if before:
         last_word = before.split()[-1].strip(",!:;.")
@@ -353,6 +372,8 @@ def extract_remember_fact(text):
     return fact or None
 
 
+# Instructions sent to the small decision model when a message is ambiguous.
+# Keeping the prompt here makes the model's job easier to read and edit.
 DECISION_SYSTEM_PROMPT = (
     "Decide if the user's latest message contains a lasting fact about the "
     "user worth remembering.\n"
@@ -475,6 +496,8 @@ def decide_memory(text, recent_messages=None):
     if heuristic is not None:
         return heuristic
 
+    # Build a short context snippet so the small model knows what the user
+    # was talking about. Keeping it short makes the decision fast.
     context_lines = []
     for message in (recent_messages or [])[-4:]:
         content = " ".join(str(message.get("content", "")).split())[:300]
@@ -489,13 +512,16 @@ def decide_memory(text, recent_messages=None):
 
     data = ollama.ask_json_model(DECISION_SYSTEM_PROMPT, prompt)
     if data is None:
+        # Model unavailable or returned bad JSON; skip saving this turn.
         return None
 
     save_raw = data.get("save")
+    # Models sometimes return the string "true" instead of real boolean true.
     if isinstance(save_raw, str):
         save = save_raw.strip().casefold() in {"true", "yes", "1", "save"}
     else:
         save = bool(save_raw)
+    # Final safety net: never save questions/insults even if the model says yes.
     if _is_skippable_message(text):
         save = False
     memory = clean_memory_text(text) if save else ""
@@ -515,6 +541,7 @@ def classify_memory_category(text):
     """Pick a category, using keywords first and the decision model only for
     ambiguous memories."""
     guessed = guess_memory_category(text)
+    # A non-default guess means a keyword gave us a confident answer.
     if guessed != config.DEFAULT_MEMORY_CATEGORY:
         return refine_memory_category(text, guessed)
     data = ollama.ask_json_model(
@@ -544,6 +571,8 @@ def process_turn_memories(user_text, recent_messages, tagged_facts=()):
         if decision and decision["save"] and decision["text"]:
             add_memory(decision["text"], decision["category"])
 
+        # Knox can also emit hidden [REMEMBER: ...] facts in its reply. Save
+        # those too, but skip a duplicate of what the user message already saved.
         for fact in tagged_facts:
             if (
                 decision
@@ -553,6 +582,7 @@ def process_turn_memories(user_text, recent_messages, tagged_facts=()):
                 continue
             add_memory(fact, classify_memory_category(fact))
     except Exception as exc:
+        # Memory errors should never crash the chat request.
         print(f"Warning: memory processing failed: {exc}")
 
 
@@ -563,27 +593,38 @@ _REMEMBER_TAG_PREFIX = "[REMEMBER:"
 def filter_reply_chunk(buffer, delta="", flush=False, on_fact=None):
     """Strip [REMEMBER: ...] tags from streamed text and collect their facts.
 
+    Text arrives in small pieces, so a tag can be split across chunks
+    ("[REMEM" then "BER: dogs]"). `buffer` keeps the unfinished tail until the
+    next piece arrives.
+
     Returns (pending_buffer, safe_text_to_emit).
     """
     buffer += delta
+    # Remove every complete [REMEMBER: ...] tag that is now in the buffer.
     while True:
         match = _REMEMBER_TAG_RE.search(buffer)
         if not match:
             break
+        # group(1) with .*? captures the text inside the brackets.
         fact = match.group(1).strip()
         if fact:
             if on_fact is not None:
+                # Caller (backend) collects the fact for later processing.
                 on_fact(fact)
             else:
                 add_memory(fact, guess_memory_category(fact))
+        # Cut the tag out of the text shown to the user.
         buffer = buffer[: match.start()] + buffer[match.end() :]
 
     if flush:
+        # End of stream: discard a broken, never-closed tag instead of showing it.
         idx = buffer.upper().rfind(_REMEMBER_TAG_PREFIX)
         if idx != -1 and "]" not in buffer[idx:]:
             buffer = buffer[:idx]
         return "", buffer
 
+    # Hold back a trailing "[" or partial tag because it might finish in the
+    # next chunk. rfind returns the last occurrence, or -1 if not found.
     idx = buffer.rfind("[")
     if idx != -1:
         tail = buffer[idx:].upper()

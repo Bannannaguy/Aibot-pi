@@ -1,10 +1,11 @@
 """Template for a Piper text-to-speech module.
 
-Copy to `piper_tts.py` and set `enabled = True` when Piper is installed.
+Copy this file to `piper_tts.py` and set `enabled = True` to let `main.py`
+start it automatically. It uses the shared TTS code in `Code/knox/tts.py`, so
+you do not need to repeat the Piper setup here.
 """
 
-import subprocess
-
+from .. import tts
 from .base import KnoxModule
 
 
@@ -12,27 +13,22 @@ class PiperTTSModule(KnoxModule):
     name = "piper_tts"
     description = "Speaks text aloud with Piper TTS."
     version = "0.1.0"
-    enabled = False  # change to True when Piper is installed
-
-    model_path = "voices/en_US-lessac-medium.onnx"
+    enabled = False  # change to True to auto-start this module
 
     def setup(self, app):
+        # `app` is the Knox backend; keep it so speak_reply() can call Knox.
         self.app = app
 
     def speak(self, text):
-        text = str(text).strip()
-        if not text:
-            return
-        subprocess.run(
-            ["piper", "--model", self.model_path],
-            input=text.encode("utf-8"),
-            check=False,
-        )
+        # Speak through the shared Piper helper (see Code/knox/tts.py).
+        return tts.speak(text)
 
     def speak_reply(self, user_text):
+        # Ask Knox for a reply, then say it out loud.
         reply = self.app.get_reply(user_text)
         self.speak(reply)
         return reply
 
 
+# The loader looks for a variable named MODULE in every module file.
 MODULE = PiperTTSModule()

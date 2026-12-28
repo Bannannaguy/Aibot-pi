@@ -25,6 +25,9 @@ Environment variables:
 - `KNOX_PORT` — port (default: `8765`)
 - `OLLAMA_HOST` — Ollama server URL (default: `http://127.0.0.1:11434`)
 - `OLLAMA_KEEP_ALIVE` — how long Ollama keeps the model loaded (default: `-1`, keep loaded)
+- `KNOX_VOICE` — Piper voice model path (default: `voices/glados/glados_piper_medium.onnx`)
+- `KNOX_WHISPER_MODEL` — faster-whisper model (default: `base`)
+- `KNOX_RECORD_DEVICE` — optional `arecord` microphone device
 
 Example:
 
@@ -76,35 +79,45 @@ it manually.
 ## Files
 
 - `Code/main.py` — main entry point for the web app
-- `Code/server.py` — backwards-compatible launcher for `main.py`
+- `Code/server.py` — all easy functions (chat, memories, mood, STT, TTS, run)
 - `Code/knox/config.py` — environment settings, paths, and constants
 - `Code/knox/mood.py` — persistent mood and sentiment updates
 - `Code/knox/memory.py` — categorized memory storage, search, and classification
 - `Code/knox/ollama.py` — Ollama chat streaming, decision model, and model warm-up
 - `Code/knox/backend.py` — high-level backend functions used by all interfaces
+- `Code/knox/tts.py` — Piper text-to-speech
+- `Code/knox/stt.py` — Whisper speech-to-text
 - `Code/knox/modules/` — auto-discovered plug-in modules and templates
 - `Code/knox/html_server.py` — HTML/API web server
 - `Code/static/` — sci-fi HTML/CSS/JS interface
+- `Code/examples/` — example scripts using the library
+- `DOCUMENTATION.md` — full Arduino-style library reference
 - `Code/prompts/system_prompt.txt` — roleplay base prompt
 - `Code/memories.json` — saved memories
 - `Code/mood.json` — persistent Knox mood
 
 ## Using Knox as a library
 
-The `knox` package can be imported by scripts or future hardware modules:
+All the easy functions live in `Code/server.py`. Use the named functions to see
+which tool each one controls:
 
 ```python
-from knox import backend
+import sys
+sys.path.insert(0, "Code")
+import server
 
-backend.initialize()
-reply = backend.get_reply("What are you working on today?")
+server.Ollama_start()                           # start Ollama + load model
+reply = server.Ollama_chat("Hello Knox")        # chat with Ollama
 print(reply)
+server.Piper_speak(reply)                       # Piper text-to-speech
+
+path = server.Whisper_record(seconds=5)         # record microphone
+text = server.Whisper_transcribe(path)          # Whisper speech-to-text
 ```
 
-Future integrations can live in `Code/knox/modules/`, for example
-`piper_tts.py`, `whisper_stt.py`, and `camera.py`.
-Voice and camera modules should call `backend.stream_chat_response(...)` for
-streamed text or `backend.get_reply(...)` for a complete response.
+The named `Ollama_*`, `Whisper_*`, and `Piper_*` functions are the ones used in
+the docs and examples. Short aliases still exist for compatibility. See
+[`DOCUMENTATION.md`](DOCUMENTATION.md) for every function, setting, and example.
 
 ## Modules
 
@@ -112,8 +125,8 @@ Knox modules are plug-in files like Modulino modules: small, focused, and
 auto-discovered. `Code/knox/modules/` contains starter templates:
 
 - `_template.py` — generic module template
-- `_template_piper_tts.py` — Piper text-to-speech starter
-- `_template_whisper_stt.py` — Whisper speech-to-text starter
+- `_template_piper_tts.py` — Piper text-to-speech using `knox.tts`
+- `_template_whisper_stt.py` — Whisper speech-to-text using `knox.stt`
 - `_template_camera.py` — camera starter
 
 To add a module:
@@ -134,30 +147,40 @@ the loader. Every module uses the same lifecycle:
 Modules can call `self.app.get_reply(...)` or
 `self.app.stream_chat_response(...)` to talk to Knox.
 
-VOICE dependancies(not implamented yet)
+## Voice dependencies
+
+Install these once on the Raspberry Pi:
+
+```bash
 sudo apt update
 sudo apt install -y git python3-venv python3-pip alsa-utils
-
-mkdir -p ~/Documents
-cd ~/Documents
-git clone https://github.com/Bannannaguy/Aibot-pi.git
-cd Aibot-pi
-
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install piper-tts faster-whisper
+```
 
-sudo apt update
-sudo apt install -y git python3-venv python3-pip alsa-utils
+STT uses `arecord` (recording) and TTS uses `aplay`, both from `alsa-utils`.
+The default Piper voice is `voices/glados/glados_piper_medium.onnx`; change it
+with the `KNOX_VOICE` environment variable.
 
-mkdir -p ~/Documents
-cd ~/Documents
-git clone https://github.com/Bannannaguy/Aibot-pi.git
-cd Aibot-pi
+## Voice chat
 
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install piper-tts faster-whisper
+In the web interface:
+
+- **MIC** records from the microphone with `Whisper_listen()` and sends the transcription.
+- **VOICE: ON/OFF** speaks Knox's replies aloud with `Piper_speak()`.
+
+From Python, use the named functions:
+
+```python
+server.Ollama_start()
+server.Whisper_start()
+server.Piper_start()
+
+reply = server.Ollama_chat("Hello Knox")
+server.Piper_speak(reply)
+
+heard, reply = server.listen_and_reply("question.wav")
+```
 
