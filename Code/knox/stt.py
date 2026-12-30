@@ -12,6 +12,7 @@ a few seconds and uses RAM.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +25,25 @@ from . import config
 # Protect model loading so two threads do not load two copies at once.
 _lock = threading.Lock()
 _model = None  # filled in by load_model(), kept loaded for faster recognition
+
+# Tracks whether a microphone recording is active (server-side arecord or the
+# browser's MediaRecorder, which reports its state through the API). TTS checks
+# this so Knox does not talk over an open microphone.
+_recording_lock = threading.Lock()
+_recording = False
+
+
+def is_recording():
+    """Return True while a microphone recording is active."""
+    with _recording_lock:
+        return _recording
+
+
+def set_recording(active):
+    """Mark whether a microphone recording is active."""
+    global _recording
+    with _recording_lock:
+        _recording = bool(active)
 
 
 def load_model():
@@ -94,7 +114,11 @@ def record_audio(output_path, seconds=5):
         command.extend(["-D", config.RECORD_DEVICE])
     command.append(str(output_path))
 
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    set_recording(True)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+    finally:
+        set_recording(False)
     if result.returncode != 0:
         detail = (result.stderr or "").strip()
         raise RuntimeError(f"arecord failed: {detail or result.returncode}")
@@ -194,8 +218,78 @@ def _load_audio(audio_path):
             pass
 
 
+# Common Whisper hallucinations on silence or background noise. These are
+# filtered out so a quiet room does not send "Thank you." to the chat model.
+_HALLUCINATION_PHRASES = frozenset(
+    {
+        "thank you",
+        "thanks",
+        "thank you.",
+        "thank you for watching",
+        "thanks for watching",
+        "thanks for watching!",
+        "thank you for watching!",
+        "thank you for your attention",
+        "please subscribe",
+        "subscribe",
+        "like and subscribe",
+        "you",
+        "bye",
+        "bye.",
+        "goodbye",
+        "music",
+        "applause",
+        "silence",
+        "transcribed by",
+        "subtitles by",
+        "amara.org",
+        "www.amara.org",
+    }
+)
+
+
+def is_silent_audio(audio, threshold=0.0015, min_seconds=0.2):
+    """Return True when loaded audio is effectively silent or too short."""
+    try:
+        import numpy as np
+    except ImportError:  # pragma: no cover - numpy is a faster-whisper dependency
+        return False
+    if audio is None or len(audio) == 0:
+        return True
+    if len(audio) < int(16000 * min_seconds):
+        return True
+    rms = float(np.sqrt(np.mean(np.square(audio.astype(np.float32)))))
+    return rms < threshold
+
+
+def clean_transcript(text):
+    """Normalize a transcript and drop common silence hallucinations."""
+    text = " ".join(str(text or "").split()).strip()
+    if not text:
+        return ""
+    # Remove bracketed non-speech markers such as [BLANK_AUDIO] or (music).
+    cleaned = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text)
+    cleaned = " ".join(cleaned.split()).strip()
+    if not cleaned:
+        return ""
+    lowered = cleaned.casefold().strip(" .,!?;:-\"'")
+    if lowered in _HALLUCINATION_PHRASES:
+        return ""
+    # A single repeated word ("you you you") is also a common hallucination.
+    words = lowered.split()
+    if len(words) >= 2 and len(set(words)) == 1 and len(words) > 2:
+        return ""
+    # Very short non-word noise fragments are not useful chat input.
+    if len(cleaned) <= 1:
+        return ""
+    return cleaned
+
+
 def transcribe(audio_path):
     """Turn an audio file into text with Whisper.
+
+    Applies Silero VAD (vad_filter=True), disables conditioning on previous
+    text to avoid runaway loops, and filters silence/hallucinations.
 
     Args:
         audio_path: Path to a WAV/MP3/etc. audio file.
@@ -207,17 +301,51 @@ def transcribe(audio_path):
     if not audio_path.is_file():
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
 
-    model = load_model()
     # Prepare the sound as a numpy array so Whisper does not need its own
     # external audio decoder.
     audio = _load_audio(audio_path)
+    # Do not even wake the model for an empty/silent clip.
+    if is_silent_audio(audio):
+        return ""
+
+    model = load_model()
     # model.transcribe() returns two things:
     #   1. `segments`: a lazy iterator of pieces of speech
     #   2. `info`: details about the audio/language (we ignore it with `_`)
-    segments, _info = model.transcribe(audio)
+    segments, _info = model.transcribe(
+        audio,
+        vad_filter=True,
+        condition_on_previous_text=False,
+    )
     # Whisper only does work as we loop over the segments. Each segment has
     # `.text`, so we strip extra spaces and join all pieces with spaces.
-    return " ".join(segment.text.strip() for segment in segments).strip()
+    # Skip segments Whisper itself marks as likely non-speech.
+    pieces = []
+    for segment in segments:
+        no_speech = getattr(segment, "no_speech_prob", 0.0) or 0.0
+        if no_speech >= 0.85:
+            continue
+        piece = str(getattr(segment, "text", "")).strip()
+        if piece:
+            pieces.append(piece)
+    return clean_transcript(" ".join(pieces))
+
+
+def transcribe_bytes(data, suffix=".wav"):
+    """Transcribe raw audio bytes (for browser microphone uploads)."""
+    if not data:
+        return ""
+    temp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+    temp_path = temp.name
+    try:
+        temp.write(data)
+        temp.close()
+        return transcribe(temp_path)
+    finally:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
 
 
 def listen(audio_path=None, seconds=5):

@@ -15,7 +15,16 @@
   const moodChip = $("moodChip");
 
   const voiceBtn = $("voiceBtn");
+  const blurtBtn = $("blurtBtn");
+  const cameraBtn = $("cameraBtn");
   const micBtn = $("micBtn");
+  const recBar = $("recBar");
+  const recCancel = $("recCancel");
+  const recVad = $("recVad");
+  const recLabel = $("recLabel");
+  const levelFill = $("levelFill");
+  const recTime = $("recTime");
+  const blurtFeed = $("blurtFeed");
   const promptBtn = $("promptBtn");
   const promptModal = $("promptModal");
   const promptInput = $("promptInput");
@@ -35,11 +44,37 @@
   const memoryDone = $("memoryDone");
   const memoryError = $("memoryError");
 
+  const cameraModal = $("cameraModal");
+  const cameraPreview = $("cameraPreview");
+  const cameraPlaceholder = $("cameraPlaceholder");
+  const cameraStatus = $("cameraStatus");
+  const cameraError = $("cameraError");
+  const cameraLiveBtn = $("cameraLiveBtn");
+  const cameraSnapshotBtn = $("cameraSnapshotBtn");
+  const cameraSaveBtn = $("cameraSaveBtn");
+  const cameraClose = $("cameraClose");
+  const cameraDone = $("cameraDone");
+
   const MEMORY_CATEGORIES = [
     { key: "short_term", label: "SHORT-TERM" },
     { key: "personal", label: "PERSONAL" },
     { key: "preferences", label: "PREFERENCES" },
     { key: "routine", label: "ROUTINE" },
+    { key: "projects", label: "PROJECTS" },
+    { key: "work", label: "WORK" },
+    { key: "education", label: "EDUCATION" },
+    { key: "family", label: "FAMILY" },
+    { key: "relationships", label: "RELATIONSHIPS" },
+    { key: "pets", label: "PETS" },
+    { key: "health", label: "HEALTH" },
+    { key: "location", label: "LOCATION" },
+    { key: "hobbies", label: "HOBBIES" },
+    { key: "goals", label: "GOALS" },
+    { key: "skills", label: "SKILLS" },
+    { key: "technology", label: "TECHNOLOGY" },
+    { key: "devices", label: "DEVICES" },
+    { key: "possessions", label: "POSSESSIONS" },
+    { key: "important_dates", label: "IMPORTANT DATES" },
     { key: "general", label: "GENERAL" },
   ];
   const CATEGORY_LABELS = Object.fromEntries(
@@ -55,6 +90,44 @@
   let memoryFilter = "all";
   let moodPollTimer = null;
   let moodPollCount = 0;
+
+  // Browser microphone recording state.
+  let mediaRecorder = null;
+  let mediaStream = null;
+  let audioContext = null;
+  let analyser = null;
+  let levelRaf = null;
+  let recordChunks = [];
+  let recordCancelled = false;
+  let recordNoSpeechCancelled = false;
+  let recordStartTime = 0;
+  let recordTimer = null;
+  let vadStartPerf = 0;
+
+  // Browser-side voice activity detection (VAD). It watches the microphone
+  // RMS level against an adaptive noise floor so silence is not uploaded,
+  // and automatically stops recording after a short pause once speech ends.
+  let vadEnabled = localStorage.getItem("knox.vad") !== "0";
+  let vadSpeaking = false;
+  let vadHasSpeech = false;
+  let vadSpeechMs = 0;
+  let vadSilenceMs = 0;
+  let vadNoiseFloor = 0.012;
+  let vadLastFrame = 0;
+  const VAD_SPEECH_START_MS = 120;
+  const VAD_SILENCE_STOP_MS = 1100;
+  const VAD_MAX_WAIT_MS = 8000;
+
+  // Blurt polling / toggle state.
+  let blurtEnabled = true;
+  let blurtClickTimer = null;
+
+  // Camera preview state.
+  let cameraModalOpen = false;
+  let cameraLive = true;
+  let cameraTimer = null;
+  let cameraImage = "";
+  let cameraBusy = false;
 
   // ---------- Rendering ----------
   // Convert <, >, &, quotes into safe HTML codes so user/model text cannot
@@ -96,9 +169,9 @@
     box.className = "empty-state";
     box.innerHTML =
       '<div class="glyph">// // //</div>' +
-      '<p>CHANNEL OPEN. BEGIN THE SCENE.</p>' +
+      "<p>CHANNEL OPEN. BEGIN THE SCENE.</p>" +
       '<p class="small">Ask Knox about a project, describe what you are working on, or just start talking.<br>' +
-      'Edit the SYSTEM PROMPT to change Knox\'s base instructions.</p>';
+      "Edit the SYSTEM PROMPT to change Knox's base instructions.</p>";
     messagesEl.appendChild(box);
   }
 
@@ -160,7 +233,17 @@
       : "Click to speak Knox's replies out loud";
   }
 
+  function stopSpeech() {
+    // Barge-in: interrupt any current/queued Piper speech.
+    fetch("/api/voice/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }).catch(() => {});
+  }
+
   function speakReply(text) {
+    if (!voiceEnabled || recording) return;
     // Fire-and-forget: speak in the background so the chat stays responsive.
     fetch("/api/voice/speak", {
       method: "POST",
@@ -169,34 +252,326 @@
     }).catch(() => {});
   }
 
-  async function listenMessage() {
-    if (busy || recording) return;
-    recording = true;
-    micBtn.disabled = true;
-    micBtn.textContent = "LISTENING";
-    micBtn.classList.add("listening");
-    statusDot.className = "dot busy";
-    statusText.textContent = "LISTENING...";
+  function setServerRecording(active) {
+    fetch("/api/voice/recording", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ recording: Boolean(active) }),
+    }).catch(() => {});
+  }
 
+  // ---------- Browser microphone ----------
+  function pickMimeType() {
+    if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) {
+      return "";
+    }
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/ogg;codecs=opus",
+      "audio/mp4",
+    ];
+    for (const type of candidates) {
+      if (MediaRecorder.isTypeSupported(type)) return type;
+    }
+    return "";
+  }
+
+  function updateVadButton() {
+    if (!recVad) return;
+    recVad.textContent = `VAD: ${vadEnabled ? "ON" : "OFF"}`;
+    recVad.classList.toggle("active", vadEnabled);
+  }
+
+  function showNoSpeechStatus() {
+    statusDot.className = "dot";
+    statusText.textContent = "NO SPEECH DETECTED";
+    setTimeout(() => {
+      if (!busy && !recording) {
+        statusDot.className = "dot";
+        statusText.textContent = "ONLINE";
+      }
+    }, 1800);
+  }
+
+  function cleanupRecordingUI() {
+    if (levelRaf !== null) {
+      cancelAnimationFrame(levelRaf);
+      levelRaf = null;
+    }
+    if (recordTimer !== null) {
+      clearInterval(recordTimer);
+      recordTimer = null;
+    }
+    if (audioContext) {
+      try {
+        audioContext.close();
+      } catch (_) {}
+      audioContext = null;
+    }
+    analyser = null;
+    if (mediaStream) {
+      for (const track of mediaStream.getTracks()) {
+        try {
+          track.stop();
+        } catch (_) {}
+      }
+      mediaStream = null;
+    }
+    mediaRecorder = null;
+    recording = false;
+    recordCancelled = false;
+    recordNoSpeechCancelled = false;
+    vadSpeaking = false;
+    vadHasSpeech = false;
+    vadSpeechMs = 0;
+    vadSilenceMs = 0;
+    vadNoiseFloor = 0.012;
+    vadLastFrame = 0;
+    vadStartPerf = 0;
+    recLabel.textContent = "REC";
+    recLabel.classList.remove("speech");
+    recBar.classList.add("hidden");
+    recCancel.disabled = false;
+    micBtn.classList.remove("listening");
+    micBtn.textContent = "MIC";
+    micBtn.disabled = false;
+    levelFill.style.width = "0%";
+    recTime.textContent = "0.0s";
+    setServerRecording(false);
+    if (!busy) {
+      statusDot.className = "dot";
+      statusText.textContent = "ONLINE";
+    }
+  }
+
+  function drawLevelMeter() {
+    if (!analyser) return;
+    const samples = new Uint8Array(analyser.fftSize);
+    let lastFrame = performance.now();
+    const step = (now) => {
+      if (!recording || !analyser) return;
+      const deltaMs = Math.min(120, Math.max(0, now - lastFrame));
+      lastFrame = now;
+      analyser.getByteTimeDomainData(samples);
+      let sum = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const value = (samples[i] - 128) / 128;
+        sum += value * value;
+      }
+      const rms = Math.sqrt(sum / samples.length);
+      const pct = Math.max(2, Math.min(100, Math.round(rms * 320)));
+      levelFill.style.width = `${pct}%`;
+      if (vadEnabled && updateVad(rms, deltaMs, now)) return;
+      levelRaf = requestAnimationFrame(step);
+    };
+    levelRaf = requestAnimationFrame(step);
+  }
+
+  function updateVad(rms, deltaMs, now) {
+    // Adaptive threshold: track quiet-room noise slowly while not speaking.
+    let threshold = Math.max(0.018, vadNoiseFloor * 2.6);
+    if (!vadSpeaking) {
+      if (rms < threshold) {
+        vadNoiseFloor = Math.min(0.08, Math.max(0.004, vadNoiseFloor * 0.94 + rms * 0.06));
+        threshold = Math.max(0.018, vadNoiseFloor * 2.6);
+      }
+      if (rms > threshold) {
+        vadSpeechMs += deltaMs;
+      } else {
+        vadSpeechMs = Math.max(0, vadSpeechMs - deltaMs * 1.5);
+      }
+      if (vadSpeechMs >= VAD_SPEECH_START_MS) {
+        vadSpeaking = true;
+        vadHasSpeech = true;
+        vadSilenceMs = 0;
+        vadSpeechMs = 0;
+        recLabel.textContent = "SPEAKING";
+        recLabel.classList.add("speech");
+        return false;
+      }
+      if (!vadHasSpeech && now - vadStartPerf >= VAD_MAX_WAIT_MS) {
+        recordNoSpeechCancelled = true;
+        recLabel.textContent = "NO SPEECH";
+        cancelRecording();
+        return true;
+      }
+      return false;
+    }
+
+    // While speaking, require a longer quiet gap (with hysteresis) before
+    // auto-stopping so natural pauses do not cut the user off.
+    const releaseThreshold = threshold * 0.55;
+    if (rms < releaseThreshold) {
+      vadSilenceMs += deltaMs;
+    } else {
+      vadSilenceMs = 0;
+    }
+    if (vadSilenceMs >= VAD_SILENCE_STOP_MS) {
+      recLabel.textContent = "DONE";
+      stopRecording();
+      return true;
+    }
+    return false;
+  }
+
+  async function startRecording() {
+    if (recording || busy) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      addMessage("assistant", "Microphone capture is not supported by this browser.", {
+        error: true,
+      });
+      return;
+    }
+    if (typeof MediaRecorder === "undefined") {
+      addMessage("assistant", "MediaRecorder is not supported by this browser.", {
+        error: true,
+      });
+      return;
+    }
+    stopSpeech();
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err) {
+      addMessage("assistant", `Microphone unavailable: ${err.message}`, { error: true });
+      return;
+    }
+
+    recording = true;
+    recordCancelled = false;
+    recordNoSpeechCancelled = false;
+    vadSpeaking = false;
+    vadHasSpeech = false;
+    vadSpeechMs = 0;
+    vadSilenceMs = 0;
+    vadNoiseFloor = 0.012;
+    vadLastFrame = 0;
+    vadStartPerf = performance.now();
+    recordChunks = [];
+    recordStartTime = Date.now();
+    setServerRecording(true);
+
+    updateVadButton();
+    recLabel.textContent = "REC";
+    recLabel.classList.remove("speech");
+    micBtn.textContent = "STOP";
+    micBtn.classList.add("listening");
+    recBar.classList.remove("hidden");
+    statusDot.className = "dot busy";
+    statusText.textContent = "RECORDING...";
+    recTime.textContent = "0.0s";
+
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioContext = new AudioCtx();
+      const source = audioContext.createMediaStreamSource(mediaStream);
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      drawLevelMeter();
+    } catch (_) {
+      // The level meter is optional; recording still works without it.
+    }
+
+    recordTimer = setInterval(() => {
+      const seconds = (Date.now() - recordStartTime) / 1000;
+      recTime.textContent = `${seconds.toFixed(1)}s`;
+    }, 100);
+
+    const mimeType = pickMimeType();
+    try {
+      mediaRecorder = mimeType
+        ? new MediaRecorder(mediaStream, { mimeType })
+        : new MediaRecorder(mediaStream);
+    } catch (_) {
+      mediaRecorder = new MediaRecorder(mediaStream);
+    }
+    mediaRecorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) recordChunks.push(event.data);
+    };
+    mediaRecorder.onerror = (event) => {
+      addMessage("assistant", `Recording error: ${event.error || "unknown"}`, {
+        error: true,
+      });
+      cleanupRecordingUI();
+    };
+    mediaRecorder.onstop = () => {
+      finishRecording();
+    };
+    mediaRecorder.start();
+  }
+
+  function stopRecording() {
+    if (!recording || !mediaRecorder) return;
+    micBtn.disabled = true;
+    try {
+      if (mediaRecorder.state !== "inactive") mediaRecorder.stop();
+    } catch (_) {
+      cleanupRecordingUI();
+    }
+  }
+
+  function cancelRecording() {
+    if (!recording) return;
+    recordCancelled = true;
+    try {
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      } else {
+        cleanupRecordingUI();
+      }
+    } catch (_) {
+      cleanupRecordingUI();
+    }
+  }
+
+  async function finishRecording() {
+    const cancelled = recordCancelled;
+    const noSpeech = recordNoSpeechCancelled;
+    const chunks = recordChunks.slice();
+    const mime = (mediaRecorder && mediaRecorder.mimeType) || "audio/webm";
+    cleanupRecordingUI();
+    if (noSpeech) {
+      showNoSpeechStatus();
+      return;
+    }
+    if (cancelled || !chunks.length) return;
+
+    const blob = new Blob(chunks, { type: mime || chunks[0].type || "audio/webm" });
+    const type = blob.type || "audio/webm";
+    let ext = "webm";
+    if (type.includes("wav")) ext = "wav";
+    else if (type.includes("mp4") || type.includes("m4a")) ext = "m4a";
+    else if (type.includes("ogg")) ext = "ogg";
+
+    statusDot.className = "dot busy";
+    statusText.textContent = "TRANSCRIBING...";
     let heard = "";
     try {
-      const res = await fetch("/api/voice/listen", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ seconds: 5 }),
-      });
+      const form = new FormData();
+      form.append("audio", blob, `recording.${ext}`);
+      const res = await fetch("/api/voice/transcribe", { method: "POST", body: form });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       heard = (data.text || "").trim();
-      if (!heard) throw new Error("No speech recognized. Try again.");
+      if (!heard) {
+        showNoSpeechStatus();
+        return;
+      }
     } catch (err) {
+      cleanupRecordingUI();
+      statusDot.className = "dot";
+      statusText.textContent = "ONLINE";
       addMessage("assistant", `Voice input failed: ${err.message}`, { error: true });
+      return;
     } finally {
-      recording = false;
-      micBtn.disabled = false;
-      micBtn.textContent = "MIC";
-      micBtn.classList.remove("listening");
-      if (!busy) {
+      if (!busy && !recording && statusText.textContent === "TRANSCRIBING...") {
         statusDot.className = "dot";
         statusText.textContent = "ONLINE";
       }
@@ -206,6 +581,164 @@
       inputEl.value = heard;
       autoResize();
       await sendMessage();
+    }
+  }
+
+  // ---------- Spontaneous blurts ----------
+  function updateBlurtButton() {
+    blurtBtn.textContent = `BLURT: ${blurtEnabled ? "ON" : "OFF"}`;
+    blurtBtn.classList.toggle("active", blurtEnabled);
+  }
+
+  async function toggleBlurt() {
+    try {
+      const res = await fetch("/api/blurt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "toggle" }),
+      });
+      const data = await res.json();
+      if (res.ok && typeof data.enabled === "boolean") {
+        blurtEnabled = data.enabled;
+        updateBlurtButton();
+      }
+    } catch (_) {}
+  }
+
+  async function triggerBlurt() {
+    try {
+      await fetch("/api/blurt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "trigger" }),
+      });
+    } catch (_) {}
+  }
+
+  function showBlurt(text) {
+    if (!text) return;
+    const toast = document.createElement("div");
+    toast.className = "blurt-toast";
+    toast.title = "Click to dismiss";
+    const label = document.createElement("span");
+    label.className = "blurt-label";
+    label.textContent = "KNOX // SPONTANEOUS";
+    const body = document.createElement("span");
+    body.className = "blurt-text";
+    body.textContent = text;
+    toast.appendChild(label);
+    toast.appendChild(body);
+    toast.addEventListener("click", () => toast.remove());
+    blurtFeed.appendChild(toast);
+    while (blurtFeed.children.length > 3) blurtFeed.firstElementChild.remove();
+    setTimeout(() => toast.remove(), 20000);
+  }
+
+  async function pollBlurts() {
+    try {
+      const res = await fetch("/api/blurts", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.enabled === "boolean") {
+          blurtEnabled = data.enabled;
+          updateBlurtButton();
+        }
+        for (const item of data.blurts || []) showBlurt(item.text);
+      }
+    } catch (_) {}
+    setTimeout(pollBlurts, 4000);
+  }
+
+  // ---------- Camera ----------
+  function setCameraStatus(message, isError = false) {
+    cameraStatus.textContent = message;
+    cameraStatus.classList.toggle("error", Boolean(isError));
+  }
+
+  function stopCameraLoop() {
+    if (cameraTimer !== null) {
+      clearInterval(cameraTimer);
+      cameraTimer = null;
+    }
+  }
+
+  function updateCameraLiveButton() {
+    cameraLiveBtn.textContent = `LIVE: ${cameraLive ? "ON" : "OFF"}`;
+    cameraLiveBtn.classList.toggle("active", cameraLive);
+  }
+
+  async function fetchCameraFrame() {
+    if (!cameraModalOpen || cameraBusy) return false;
+    cameraBusy = true;
+    try {
+      const res = await fetch("/api/camera/snapshot", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.image) {
+        cameraImage = data.image;
+        cameraPreview.src = data.image;
+        cameraPreview.classList.add("has-image");
+        cameraPlaceholder.classList.add("hidden");
+        setCameraStatus("Live preview (RAM only).");
+        return true;
+      }
+    } catch (err) {
+      setCameraStatus(`Camera: ${err.message}`, true);
+      stopCameraLoop();
+    } finally {
+      cameraBusy = false;
+    }
+    return false;
+  }
+
+  function startCameraLoop() {
+    stopCameraLoop();
+    if (!cameraLive || !cameraModalOpen) return;
+    fetchCameraFrame();
+    cameraTimer = setInterval(fetchCameraFrame, 900);
+  }
+
+  function openCameraModal() {
+    cameraModalOpen = true;
+    cameraLive = true;
+    cameraImage = "";
+    cameraPreview.removeAttribute("src");
+    cameraPreview.classList.remove("has-image");
+    cameraPlaceholder.classList.remove("hidden");
+    cameraError.classList.add("hidden");
+    cameraModal.classList.remove("hidden");
+    updateCameraLiveButton();
+    setCameraStatus("Starting preview...");
+    startCameraLoop();
+  }
+
+  function closeCameraModal() {
+    stopCameraLoop();
+    cameraModalOpen = false;
+    cameraModal.classList.add("hidden");
+  }
+
+  async function saveCameraImage() {
+    if (!cameraImage) {
+      const ok = await fetchCameraFrame();
+      if (!ok || !cameraImage) return;
+    }
+    cameraSaveBtn.disabled = true;
+    cameraError.classList.add("hidden");
+    try {
+      const res = await fetch("/api/camera/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: cameraImage }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setCameraStatus(`Saved ${data.file} (${data.bytes} bytes).`);
+    } catch (err) {
+      cameraError.textContent = `Could not save image: ${err.message}`;
+      cameraError.classList.remove("hidden");
+    } finally {
+      cameraSaveBtn.disabled = false;
     }
   }
 
@@ -260,8 +793,8 @@
     }
   }
 
-  // Memory classification runs in a background thread on the server, so the
-  // page checks back every ~1.2 seconds while `pending` is above zero.
+  // Background memory classification and mood sentiment run in threads on the
+  // server, so the page checks back every ~1.2 seconds while `pending` > 0.
   // The count limit prevents polling forever if something gets stuck.
   async function pollMoodUntilDone() {
     moodPollTimer = null;
@@ -316,7 +849,10 @@
 
   async function sendMessage() {
     const text = inputEl.value.trim();
-    if (!text || busy) return;
+    if (!text || busy || recording) return;
+
+    // Barge-in: stop any speech that is currently playing or queued.
+    stopSpeech();
 
     inputEl.value = "";
     autoResize();
@@ -402,7 +938,7 @@
       reply.bubble.classList.remove("cursor-blink");
       setBusy(false);
       if (!failed) {
-        if (voiceEnabled && full.trim()) speakReply(full);
+        if (voiceEnabled && !recording && full.trim()) speakReply(full);
         refreshMood();
         scheduleMoodRefresh();
       }
@@ -414,6 +950,7 @@
     if (busy) return;
     setBusy(true);
     try {
+      stopSpeech();
       await fetch("/api/reset", { method: "POST" });
       showEmptyState();
       setBusy(false);
@@ -628,13 +1165,70 @@
   sendBtn.addEventListener("click", sendMessage);
   micBtn.addEventListener("click", () => {
     micPressed = true;
-    listenMessage();
+    if (recording) stopRecording();
+    else startRecording();
+  });
+  recCancel.addEventListener("click", cancelRecording);
+  recVad.addEventListener("click", () => {
+    vadEnabled = !vadEnabled;
+    localStorage.setItem("knox.vad", vadEnabled ? "1" : "0");
+    updateVadButton();
+    if (!vadEnabled) {
+      vadSpeaking = false;
+      recLabel.textContent = "REC";
+      recLabel.classList.remove("speech");
+    }
   });
   voiceBtn.addEventListener("click", () => {
     voiceEnabled = !voiceEnabled;
     localStorage.setItem("knox.voice", voiceEnabled ? "1" : "0");
+    if (!voiceEnabled) stopSpeech();
     updateVoiceButton();
   });
+
+  // Blurt button: single click toggles, double-click triggers immediately.
+  blurtBtn.addEventListener("click", () => {
+    if (blurtClickTimer !== null) {
+      // Second click of a double-click; let dblclick handle it.
+      clearTimeout(blurtClickTimer);
+      blurtClickTimer = null;
+      return;
+    }
+    blurtClickTimer = setTimeout(() => {
+      blurtClickTimer = null;
+      toggleBlurt();
+    }, 230);
+  });
+  blurtBtn.addEventListener("dblclick", (e) => {
+    e.preventDefault();
+    if (blurtClickTimer !== null) {
+      clearTimeout(blurtClickTimer);
+      blurtClickTimer = null;
+    }
+    triggerBlurt();
+  });
+
+  cameraBtn.addEventListener("click", openCameraModal);
+  cameraClose.addEventListener("click", closeCameraModal);
+  cameraDone.addEventListener("click", closeCameraModal);
+  cameraModal.addEventListener("click", (e) => {
+    if (e.target === cameraModal) closeCameraModal();
+  });
+  cameraLiveBtn.addEventListener("click", () => {
+    cameraLive = !cameraLive;
+    updateCameraLiveButton();
+    if (cameraLive) startCameraLoop();
+    else stopCameraLoop();
+  });
+  cameraSnapshotBtn.addEventListener("click", async () => {
+    cameraLive = false;
+    stopCameraLoop();
+    updateCameraLiveButton();
+    const ok = await fetchCameraFrame();
+    if (ok) setCameraStatus("Snapshot frozen in memory. Use SAVE to write it.");
+  });
+  cameraSaveBtn.addEventListener("click", saveCameraImage);
+
   resetBtn.addEventListener("click", resetSession);
 
   promptBtn.addEventListener("click", openPromptModal);
@@ -661,6 +1255,13 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    // Esc cancels an active microphone recording first.
+    if (recording) {
+      e.preventDefault();
+      cancelRecording();
+      return;
+    }
+    if (!cameraModal.classList.contains("hidden")) closeCameraModal();
     if (!promptModal.classList.contains("hidden")) closePromptModal();
     if (!memoryModal.classList.contains("hidden")) closeMemoryModal();
   });
@@ -668,6 +1269,9 @@
   // ---------- Boot ----------
   window.mic_pressed = mic_pressed;
   updateVoiceButton();
+  updateVadButton();
+  updateBlurtButton();
   loadState();
+  pollBlurts();
   inputEl.focus();
 })();

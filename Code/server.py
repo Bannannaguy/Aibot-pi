@@ -37,6 +37,8 @@ if str(CODE_DIR) not in sys.path:
 # simpler names and keep the details in one place.
 from knox import (  # noqa: E402
     backend,
+    blurt,
+    camera,
     config,
     html_server,
     memory,
@@ -141,8 +143,10 @@ def remember(text, category=None):
 
     Args:
         text: The fact to remember.
-        category: Optional one of "short_term", "personal", "preferences",
-                  "routine", "general". If omitted it is auto-classified.
+        category: Optional one of the twenty memory categories (for example
+                  "short_term", "personal", "preferences", "routine",
+                  "projects", "pets", "important_dates", or "general").
+                  If omitted it is auto-classified.
 
     Returns:
         True if a new memory was saved, False if it was empty or a duplicate.
@@ -160,7 +164,7 @@ def forget(text):
 
 
 def find_memories(query, limit=6):
-    """Return saved memories that share keywords with `query`."""
+    """Return saved memories matching `query` by keyword, synonym, or typo."""
     initialize()
     return memory.relevant_memories(query, limit=limit)
 
@@ -374,6 +378,11 @@ def Piper_play(path):
     return tts.Piper_play(path)
 
 
+def Piper_stop():
+    """Barge-in: interrupt current speech and cancel queued speech."""
+    return tts.Piper_stop()
+
+
 # Lowercase aliases in case you prefer Python snake_case names.
 ollama_start = Ollama_start
 ollama_chat = Ollama_chat
@@ -387,6 +396,92 @@ piper_start = Piper_start
 piper_speak = Piper_speak
 piper_save = Piper_save
 piper_play = Piper_play
+piper_stop = Piper_stop
+
+
+# ---- Spontaneous blurts ----------------------------------------------------
+def Blurt_start(interval=None):
+    """Start the background spontaneous-blurt idle loop (default 180s)."""
+    return blurt.start(interval=interval)
+
+
+def Blurt_stop():
+    """Stop the spontaneous-blurt idle loop."""
+    return blurt.stop()
+
+
+def Blurt_set_enabled(active):
+    """Turn spontaneous blurts ON or OFF."""
+    return blurt.set_enabled(active)
+
+
+def Blurt_toggle():
+    """Flip spontaneous blurts ON/OFF."""
+    return blurt.toggle()
+
+
+def Blurt_trigger():
+    """Trigger one immediate blurt in the background."""
+    return blurt.trigger()
+
+
+def Blurt_poll():
+    """Return and clear queued blurts for the web UI poller."""
+    return blurt.poll_blurts()
+
+
+def Blurt_state():
+    """Return the current blurt enabled/running/interval state."""
+    return blurt.state_payload()
+
+
+blurt_start = Blurt_start
+blurt_stop = Blurt_stop
+blurt_set_enabled = Blurt_set_enabled
+blurt_toggle = Blurt_toggle
+blurt_trigger = Blurt_trigger
+blurt_poll = Blurt_poll
+blurt_state = Blurt_state
+
+
+# ---- RAM-only camera -------------------------------------------------------
+def Camera_snapshot():
+    """Capture one base64 JPEG frame entirely in RAM (no disk write)."""
+    return camera.snapshot_payload()
+
+
+def Camera_capture():
+    """Return one raw base64 JPEG string without writing to disk."""
+    return camera.capture_base64()
+
+
+def Camera_save(image=None, max_age_days=None, max_files=None):
+    """Explicitly save a capture to disk with age/count auto-cleanup."""
+    if max_age_days is not None or max_files is not None:
+        # Optional custom cleanup limits for tests/scripts.
+        result = camera.save_capture(image)
+        camera.cleanup_captures(max_age_days=max_age_days, max_files=max_files)
+        return result
+    return camera.save_capture(image)
+
+
+def Camera_cleanup(max_age_days=None, max_files=None):
+    """Remove old/excess saved captures and return the removed paths."""
+    return camera.cleanup_captures(
+        max_age_days=max_age_days, max_files=max_files
+    )
+
+
+def Camera_stop():
+    """Release the camera device if it is open."""
+    return camera.stop()
+
+
+camera_snapshot = Camera_snapshot
+camera_capture = Camera_capture
+camera_save = Camera_save
+camera_cleanup = Camera_cleanup
+camera_stop = Camera_stop
 
 
 # ---- Modules ---------------------------------------------------------------
@@ -403,6 +498,16 @@ def Modules_stop():
 def Modules_list():
     """Return status dictionaries for all discovered modules."""
     return modules.list_modules()
+
+
+def Module_start(module, app=None):
+    """Explicitly set up and start one module (instance, class, or file stem)."""
+    return modules.start_module(module, app if app is not None else backend)
+
+
+def Module_stop(module):
+    """Explicitly stop one module (instance, class, or name)."""
+    return modules.stop_module(module)
 
 
 # ---- Web server ------------------------------------------------------------
@@ -449,6 +554,8 @@ def run():
 modules_start = Modules_start
 modules_stop = Modules_stop
 modules_list = Modules_list
+module_start = Module_start
+module_stop = Module_stop
 server_start = Server_start
 server_serve = Server_serve
 server_stop = Server_stop

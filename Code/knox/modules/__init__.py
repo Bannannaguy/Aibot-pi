@@ -1,8 +1,9 @@
-"""Auto-discovered Knox modules.
+"""Knox plug-in modules.
 
-Every `.py` file in this folder (except `_...` template files and `base.py`)
-is loaded automatically. A module file exports a `MODULE` instance based on
-`KnoxModule`.
+By default every `.py` file in this folder (except `_...` template files and
+`base.py`) is loaded automatically. Explicit mode can import selected files
+through `Module_start()` / `Module_stop()` instead. A module file exports a
+`MODULE` instance based on `KnoxModule`.
 
 This is similar to how Modulino modules plug into the same connector: each
 file follows the same pattern, and the main program finds them without a
@@ -71,6 +72,63 @@ def load_modules():
     return dict(_registry)
 
 
+def register_module(module):
+    """Add one module instance (or class) to the registry explicitly."""
+    if isinstance(module, type) and issubclass(module, KnoxModule):
+        module = module()
+    if not isinstance(module, KnoxModule):
+        raise TypeError("module must be a KnoxModule instance or class")
+    if not module.name or module.name == "unnamed_module":
+        module.name = module.__class__.__name__.lower()
+    _registry[module.name] = module
+    return module
+
+
+def import_module_file(stem):
+    """Explicitly import one module file by its stem and return its MODULE."""
+    stem = str(stem).strip()
+    if not stem:
+        raise ValueError("module name cannot be empty")
+    imported = importlib.import_module(f"{__name__}.{stem}")
+    instance = getattr(imported, "MODULE", None)
+    if instance is None:
+        raise RuntimeError(f"module {stem} has no MODULE instance")
+    return register_module(instance)
+
+
+def _resolve_module(module):
+    if isinstance(module, str):
+        found = _registry.get(module)
+        if found is None:
+            found = import_module_file(module)
+        return found
+    return register_module(module)
+
+
+def start_module(module, app=None):
+    """Set up and start one module explicitly; returns its status dict."""
+    instance = _resolve_module(module)
+    if app is not None:
+        instance.setup(app)
+    elif instance.app is None:
+        # Allow modules that do not need the backend to start without an app.
+        pass
+    if not getattr(instance, "started", False):
+        instance.start()
+    return instance.status()
+
+
+def stop_module(module):
+    """Stop one explicit module; returns its status dict."""
+    instance = _resolve_module(module)
+    if getattr(instance, "started", False):
+        try:
+            instance.stop()
+        finally:
+            instance.started = False
+    return instance.status()
+
+
 def get_module(name):
     """Return one loaded module by name, or None if it is not loaded."""
     return _registry.get(name)
@@ -92,13 +150,12 @@ def enabled_modules():
 
 def initialize_modules(app):
     """Load, set up, and start all enabled modules."""
-    modules = load_modules()
+    load_modules()
     for module in enabled_modules():
         try:
             # setup() gives the module access to the Knox backend, then start()
             # lets it begin running (threads, hardware, etc.).
-            module.setup(app)
-            module.start()
+            start_module(module, app)
         except Exception as exc:
             # A failed module is reported, but the rest of Knox keeps running.
             print(f"Warning: module {module.name} failed to start: {exc}")

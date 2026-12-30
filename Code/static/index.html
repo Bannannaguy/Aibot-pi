@@ -27,6 +27,8 @@
         <span class="chip" id="modelChip">MODEL: ...</span>
         <span class="chip mood-chip mood-zero" id="moodChip" title="Knox's mood (-5 mad to +5 happy)">MOOD: 0 NEUTRAL</span>
         <button class="btn ghost active" id="voiceBtn" type="button" title="Speak Knox's replies out loud">VOICE: ON</button>
+        <button class="btn ghost active" id="blurtBtn" type="button" title="Click to toggle spontaneous blurts; double-click for an immediate blurt">BLURT: ON</button>
+        <button class="btn ghost" id="cameraBtn" type="button" title="Open the RAM-only camera preview">CAMERA</button>
         <button class="btn ghost" id="memoryBtn" type="button">MEMORIES</button>
         <button class="btn ghost" id="promptBtn" type="button">SYSTEM PROMPT</button>
         <button class="btn ghost danger" id="resetBtn" type="button">NEW SESSION</button>
@@ -41,6 +43,8 @@
       <div id="messages" class="messages" aria-live="polite"></div>
     </main>
 
+    <div id="blurtFeed" class="blurt-feed" aria-live="polite"></div>
+
     <footer class="input-bar">
       <div class="input-wrap">
         <span class="prompt-caret" aria-hidden="true">&gt;</span>
@@ -52,7 +56,17 @@
           spellcheck="true"
         ></textarea>
       </div>
-      <button class="btn ghost" id="micBtn" type="button" title="Talk to Knox using the microphone">
+      <div class="rec-bar hidden" id="recBar" aria-live="polite">
+        <span class="rec-dot" aria-hidden="true"></span>
+        <span class="rec-label" id="recLabel">REC</span>
+        <div class="level-meter" title="Microphone level">
+          <div class="level-fill" id="levelFill"></div>
+        </div>
+        <span class="rec-time" id="recTime">0.0s</span>
+        <button class="btn ghost active" id="recVad" type="button" title="Voice activity detection: auto-stop after silence">VAD: ON</button>
+        <button class="btn ghost danger" id="recCancel" type="button" title="Cancel recording (Esc)">CANCEL</button>
+      </div>
+      <button class="btn ghost" id="micBtn" type="button" title="Talk to Knox using the browser microphone">
         MIC
       </button>
       <button class="btn primary" id="sendBtn" type="button">
@@ -91,11 +105,10 @@
       </div>
       <p class="modal-hint">
         Stored in Code/memories.json. Knox automatically saves and classifies
-        lasting facts from chat into five categories: short-term, personal,
-        preferences, routine, and general (the decision model helps with
-        ambiguous messages). Short-term keeps the 10 newest entries and expires
-        the oldest automatically. Relevant memories are pulled into the
-        conversation when matching words appear.
+        lasting facts from chat into twenty categories, falls back to general
+        when evidence is unclear, and keeps up to 200 entries. Short-term keeps
+        the 10 newest entries. Recall uses fuzzy and synonym-aware matching, so
+        related words and small typos still find the right memory.
       </p>
       <div class="memory-add">
         <textarea id="memoryInput" class="memory-input" rows="2" placeholder="Add a memory...&#10;e.g. User's dog is named Max"></textarea>
@@ -105,6 +118,21 @@
           <option value="personal">PERSONAL</option>
           <option value="preferences">PREFERENCES</option>
           <option value="routine">ROUTINE</option>
+          <option value="projects">PROJECTS</option>
+          <option value="work">WORK</option>
+          <option value="education">EDUCATION</option>
+          <option value="family">FAMILY</option>
+          <option value="relationships">RELATIONSHIPS</option>
+          <option value="pets">PETS</option>
+          <option value="health">HEALTH</option>
+          <option value="location">LOCATION</option>
+          <option value="hobbies">HOBBIES</option>
+          <option value="goals">GOALS</option>
+          <option value="skills">SKILLS</option>
+          <option value="technology">TECHNOLOGY</option>
+          <option value="devices">DEVICES</option>
+          <option value="possessions">POSSESSIONS</option>
+          <option value="important_dates">IMPORTANT DATES</option>
           <option value="general">GENERAL</option>
         </select>
         <button class="btn primary" id="memoryAdd" type="button">ADD</button>
@@ -115,6 +143,33 @@
       <div class="modal-actions">
         <button class="btn ghost" id="memoryDone" type="button">CLOSE</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Camera modal -->
+  <div class="modal-backdrop hidden" id="cameraModal" role="dialog" aria-modal="true" aria-labelledby="cameraTitle">
+    <div class="modal camera-modal">
+      <div class="modal-header">
+        <h2 id="cameraTitle">CAMERA // RAM-ONLY PREVIEW</h2>
+        <button class="icon-btn" id="cameraClose" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-hint">
+        Live frames are captured in memory and never written to disk. Use SAVE
+        to explicitly store a snapshot in Code/captures; old or excess captures
+        are cleaned up automatically.
+      </p>
+      <div class="camera-stage">
+        <img id="cameraPreview" alt="Camera preview" />
+        <div class="camera-placeholder" id="cameraPlaceholder">NO FRAME YET</div>
+      </div>
+      <p class="camera-status" id="cameraStatus">Ready.</p>
+      <div class="modal-actions">
+        <button class="btn ghost" id="cameraLiveBtn" type="button">LIVE: ON</button>
+        <button class="btn ghost" id="cameraSnapshotBtn" type="button">SNAPSHOT</button>
+        <button class="btn primary" id="cameraSaveBtn" type="button">SAVE IMAGE</button>
+        <button class="btn ghost" id="cameraDone" type="button">CLOSE</button>
+      </div>
+      <p class="modal-error hidden" id="cameraError"></p>
     </div>
   </div>
 

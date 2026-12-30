@@ -1,31 +1,82 @@
 """HTTP server: serves the web interface and exposes the Knox API routes.
 
 This file only knows about web requests and responses. All chat, memory, mood,
-and Ollama work is done by `backend`, so new interfaces (voice, camera, etc.)
-can reuse the same backend without going through HTTP.
+voice, camera, and blurt work is done by the modules in `knox/`, so new
+interfaces can reuse the same backend without going through HTTP.
 """
 
 import json
+import os
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-from . import backend, config
+from . import backend, config, stt
 
 STATIC_DIR = config.STATIC_DIR
 
 # Think of each GET/POST URL as a menu item:
-#   GET  /               -> the web page
-#   GET  /api/state      -> model names, prompt, history, mood
-#   GET  /api/mood       -> current mood
-#   GET  /api/memories   -> saved memories + category list
-#   POST /api/chat       -> stream a chat reply (newline-separated JSON)
-#   POST /api/mood       -> set mood or adjust it by a delta
-#   POST /api/reset      -> clear conversation history
-#   POST /api/prompt     -> save a new system prompt
-#   POST /api/memories   -> add a memory
-#   POST /api/memories/delete -> remove a memory
-#   POST /api/voice/listen    -> record mic + transcribe with Whisper
-#   POST /api/voice/speak     -> speak text aloud with Piper
+#   GET  /                       -> the web page
+#   GET  /api/state              -> model names, prompt, history, mood
+#   GET  /api/mood               -> current mood and pending background count
+#   GET  /api/memories           -> saved memories + category list
+#   GET  /api/blurts             -> queued spontaneous blurts + enabled state
+#   GET  /api/camera/snapshot    -> one RAM-only base64 camera frame
+#   POST /api/chat               -> stream a chat reply (newline-separated JSON)
+#   POST /api/mood               -> set mood or adjust it by a delta
+#   POST /api/reset              -> clear conversation history
+#   POST /api/prompt             -> save a new system prompt
+#   POST /api/memories           -> add a memory
+#   POST /api/memories/delete    -> remove a memory
+#   POST /api/blurt              -> toggle blurts / trigger an immediate blurt
+#   POST /api/camera/snapshot    -> same as GET snapshot
+#   POST /api/camera/save        -> explicitly save a capture (with cleanup)
+#   POST /api/voice/listen       -> legacy server-side mic record + transcribe
+#   POST /api/voice/transcribe   -> transcribe uploaded browser audio
+#   POST /api/voice/recording    -> tell the server the browser mic is active
+#   POST /api/voice/speak        -> speak text aloud with Piper
+#   POST /api/voice/stop         -> barge-in: interrupt current/queued speech
+
+_AUDIO_SUFFIXES = {
+    "audio/webm": ".webm",
+    "video/webm": ".webm",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/m4a": ".m4a",
+    "audio/flac": ".flac",
+}
+
+
+def _parse_multipart_audio(raw_body, content_type):
+    """Extract the first file/audio part from a multipart/form-data body."""
+    boundary = None
+    for part in str(content_type).split(";"):
+        part = part.strip()
+        if part.lower().startswith("boundary="):
+            boundary = part.split("=", 1)[1].strip().strip('"')
+            break
+    if not boundary:
+        return b""
+    delimiter = b"--" + boundary.encode("ascii", "ignore")
+    for part in raw_body.split(delimiter):
+        if b"\r\n\r\n" not in part:
+            continue
+        headers, body = part.split(b"\r\n\r\n", 1)
+        if body.endswith(b"\r\n"):
+            body = body[:-2]
+        if (
+            b"filename=" in headers
+            or b'name="audio"' in headers
+            or b'name="file"' in headers
+        ):
+            return body
+    return b""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -49,16 +100,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json(self):
-        """Read the JSON request body, or return None if it is invalid."""
-        # Content-Length is the number of bytes the browser sent.
-        length = int(self.headers.get("Content-Length") or 0)
+    def read_body_bytes(self):
+        """Read the raw request body bytes."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
         if length <= 0:
+            return b""
+        return self.rfile.read(length)
+
+    def read_json(self, raw=None):
+        """Parse JSON body bytes, or return None if invalid/empty invalid."""
+        if raw is None:
+            raw = self.read_body_bytes()
+        if not raw:
             return {}
         try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return None
+        return data if isinstance(data, dict) else None
 
     def serve_file(self, path, content_type):
         """Send a file from Code/static/ with the given Content-Type."""
@@ -90,13 +152,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(backend.get_mood_payload())
         elif route == "/api/memories":
             self.send_json(backend.get_memories_payload())
+        elif route == "/api/blurts":
+            import server
+
+            self.send_json(server.Blurt_poll())
+        elif route == "/api/camera/snapshot":
+            self.handle_camera_snapshot()
         else:
             self.send_json({"error": "Not found"}, 404)
 
     # ---- POST routes -----------------------------------------------------
     def do_POST(self):
         route = urlparse(self.path).path
-        data = self.read_json()
+        raw = self.read_body_bytes()
+
+        # Browser microphone uploads can be multipart form data or raw audio,
+        # so they bypass JSON parsing.
+        if route == "/api/voice/transcribe":
+            self.handle_transcribe(raw)
+            return
+
+        data = self.read_json(raw)
         if data is None:
             self.send_json({"error": "Invalid JSON"}, 400)
             return
@@ -134,10 +210,21 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/memories/delete":
             text = str(data.get("text", "")).strip()
             self.send_json(backend.delete_memory(text))
+        elif route == "/api/blurt":
+            self.handle_blurt(data)
+        elif route == "/api/camera/snapshot":
+            self.handle_camera_snapshot()
+        elif route == "/api/camera/save":
+            self.handle_camera_save(data)
         elif route == "/api/voice/listen":
             self.handle_listen(data)
+        elif route == "/api/voice/recording":
+            stt.set_recording(bool(data.get("recording")))
+            self.send_json({"ok": True, "recording": stt.is_recording()})
         elif route == "/api/voice/speak":
             self.handle_speak(data)
+        elif route == "/api/voice/stop":
+            self.handle_voice_stop()
         else:
             self.send_json({"error": "Not found"}, 404)
 
@@ -182,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
         emit({"done": True})
 
     def handle_listen(self, data):
-        """Record from the microphone and return the Whisper transcription."""
+        """Legacy endpoint: record with arecord and return transcription."""
         try:
             seconds = int(data.get("seconds", 5))
         except (TypeError, ValueError):
@@ -199,11 +286,76 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json({"ok": True, "text": text})
 
+    def handle_transcribe(self, raw_body):
+        """Transcribe browser-recorded audio sent as JSON, multipart, or raw."""
+        content_type = self.headers.get("Content-Type", "") or ""
+        mime = content_type.split(";", 1)[0].strip().lower()
+        suffix = ".webm"
+        audio_bytes = b""
+        try:
+            if mime == "multipart/form-data":
+                audio_bytes = _parse_multipart_audio(raw_body, content_type)
+            elif mime == "application/json":
+                data = self.read_json(raw_body)
+                if data is None:
+                    self.send_json({"error": "Invalid JSON"}, 400)
+                    return
+                audio = (
+                    data.get("audio")
+                    or data.get("audio_base64")
+                    or data.get("data")
+                    or ""
+                )
+                if isinstance(audio, str) and audio.startswith("data:"):
+                    header, _, payload = audio.partition(",")
+                    if ";" in header:
+                        mime = header[5:].split(";", 1)[0].lower()
+                    audio = payload
+                if isinstance(audio, str):
+                    import base64
+
+                    audio_bytes = base64.b64decode(audio)
+                elif isinstance(audio, (bytes, bytearray)):
+                    audio_bytes = bytes(audio)
+                mime = str(data.get("mime") or data.get("type") or mime).split(";")[0]
+            else:
+                audio_bytes = raw_body
+                if not mime.startswith("audio/") and not mime.startswith("video/"):
+                    mime = "audio/webm"
+            suffix = _AUDIO_SUFFIXES.get(mime, suffix)
+            if not audio_bytes:
+                self.send_json({"error": "No audio received"}, 400)
+                return
+
+            import server
+
+            stt.set_recording(False)
+            temp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+            temp_path = temp.name
+            try:
+                temp.write(audio_bytes)
+                temp.close()
+                text = server.Whisper_transcribe(temp_path)
+            finally:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+        except Exception as exc:
+            self.send_json({"error": f"Transcription failed: {exc}"}, 503)
+            return
+        self.send_json({"ok": True, "text": text or ""})
+
     def handle_speak(self, data):
         """Speak text through the robot speakers using Piper."""
         text = str(data.get("text", "")).strip()
         if not text:
             self.send_json({"error": "Text cannot be empty"}, 400)
+            return
+
+        # Never talk over an active microphone.
+        if stt.is_recording():
+            self.send_json({"ok": True, "skipped": True, "reason": "recording"})
             return
 
         import server
@@ -214,6 +366,64 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": f"Voice output failed: {exc}"}, 503)
             return
         self.send_json({"ok": True})
+
+    def handle_voice_stop(self):
+        """Barge-in: interrupt current playback and cancel queued speech."""
+        import server
+
+        try:
+            stopped = server.Piper_stop()
+        except Exception as exc:
+            self.send_json({"error": f"Voice stop failed: {exc}"}, 503)
+            return
+        self.send_json({"ok": True, "stopped": bool(stopped)})
+
+    def handle_blurt(self, data):
+        """Toggle blurts or trigger an immediate blurt."""
+        import server
+
+        action = str(data.get("action", "")).strip().lower()
+        try:
+            if "enabled" in data:
+                server.Blurt_set_enabled(bool(data.get("enabled")))
+            elif action in {"on", "enable"}:
+                server.Blurt_set_enabled(True)
+            elif action in {"off", "disable"}:
+                server.Blurt_set_enabled(False)
+            elif action == "trigger" or data.get("trigger"):
+                server.Blurt_trigger()
+            elif action == "toggle" or data.get("toggle"):
+                server.Blurt_toggle()
+            elif action in {"", "status", "state"}:
+                pass
+            else:
+                self.send_json({"error": f"Unknown blurt action: {action}"}, 400)
+                return
+        except Exception as exc:
+            self.send_json({"error": f"Blurt action failed: {exc}"}, 503)
+            return
+        self.send_json({"ok": True, **server.Blurt_state()})
+
+    def handle_camera_snapshot(self):
+        """Return one RAM-only base64 camera frame (never writes disk)."""
+        import server
+
+        try:
+            self.send_json(server.Camera_snapshot())
+        except Exception as exc:
+            self.send_json({"error": f"Camera capture failed: {exc}"}, 503)
+
+    def handle_camera_save(self, data):
+        """Explicitly save a camera capture to disk and clean old files."""
+        import server
+
+        try:
+            image = data.get("image") if isinstance(data, dict) else None
+            result = server.Camera_save(image if image else None)
+        except Exception as exc:
+            self.send_json({"error": f"Camera save failed: {exc}"}, 503)
+            return
+        self.send_json(result)
 
 
 def create_server():

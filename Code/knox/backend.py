@@ -224,6 +224,29 @@ def _run_turn_updates(user_text, recent_messages, tagged_facts):
         _decrement_pending_updates()
 
 
+def _run_mood_update(user_text):
+    """Background job: ask the local decision model for sentiment fallback."""
+    try:
+        delta = mood.decide_mood_delta(user_text)
+        if delta:
+            mood.adjust_mood(delta)
+    except Exception as exc:
+        # Sentiment fallback must never break a chat turn.
+        print(f"Warning: background mood update failed: {exc}")
+    finally:
+        _decrement_pending_updates()
+
+
+def schedule_mood_update(user_text):
+    """Schedule a background sentiment check when keyword rules were neutral."""
+    _increment_pending_updates()
+    threading.Thread(
+        target=_run_mood_update,
+        args=(user_text,),
+        daemon=True,
+    ).start()
+
+
 def stream_chat_response(user_text):
     """Yield stream events for one user chat turn.
 
@@ -245,6 +268,10 @@ def stream_chat_response(user_text):
     mood_delta = mood.heuristic_mood_delta(text)
     if mood_delta:
         mood.adjust_mood(mood_delta)
+    else:
+        # Keyword sentiment found nothing: let the local decision model check
+        # in the background. pending_updates lets the UI poll for the result.
+        schedule_mood_update(text)
     memory.save_heuristic_memory(text)
 
     # Snapshot recent messages before this turn is added, so the background

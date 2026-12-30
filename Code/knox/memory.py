@@ -1,6 +1,12 @@
-"""Memory storage, categorization, retrieval, and automatic saving."""
+"""Memory storage, categorization, retrieval, and automatic saving.
+
+Memories are stored across Nova v1.2.5's twenty categories and recalled with
+fuzzy and synonym-aware keyword matching. User statements are normalized to a
+consistent third-person ("User ...") perspective before they are saved.
+"""
 
 import datetime
+import difflib
 import json
 import os
 import re
@@ -21,25 +27,106 @@ _CATEGORY_ALIASES = {
     "short_term": "short_term",
     "shortterm": "short_term",
     "short": "short_term",
+    "short-term": "short_term",
     "temporary": "short_term",
     "temp": "short_term",
+    "current": "short_term",
     "personal": "personal",
     "profile": "personal",
     "identity": "personal",
+    "about": "personal",
     "preferences": "preferences",
     "preference": "preferences",
     "prefs": "preferences",
     "pref": "preferences",
     "likes": "preferences",
+    "dislikes": "preferences",
+    "favorites": "preferences",
+    "favourites": "preferences",
     "routine": "routine",
     "routines": "routine",
     "habits": "routine",
     "habit": "routine",
     "schedule": "routine",
+    "schedules": "routine",
+    "projects": "projects",
+    "project": "projects",
+    "builds": "projects",
+    "work": "work",
+    "job": "work",
+    "jobs": "work",
+    "career": "work",
+    "profession": "work",
+    "workplace": "work",
+    "education": "education",
+    "school": "education",
+    "study": "education",
+    "studies": "education",
+    "learning": "education",
+    "family": "family",
+    "families": "family",
+    "relatives": "family",
+    "relationships": "relationships",
+    "relationship": "relationships",
+    "social": "relationships",
+    "friends": "relationships",
+    "pets": "pets",
+    "pet": "pets",
+    "animals": "pets",
+    "animal": "pets",
+    "health": "health",
+    "medical": "health",
+    "wellness": "health",
+    "healthcare": "health",
+    "location": "location",
+    "locations": "location",
+    "place": "location",
+    "places": "location",
+    "address": "location",
+    "where": "location",
+    "hobbies": "hobbies",
+    "hobby": "hobbies",
+    "interests": "hobbies",
+    "interest": "hobbies",
+    "pastimes": "hobbies",
+    "goals": "goals",
+    "goal": "goals",
+    "plans": "goals",
+    "aspirations": "goals",
+    "skills": "skills",
+    "skill": "skills",
+    "abilities": "skills",
+    "ability": "skills",
+    "talents": "skills",
+    "technology": "technology",
+    "tech": "technology",
+    "software": "technology",
+    "computing": "technology",
+    "it": "technology",
+    "devices": "devices",
+    "device": "devices",
+    "gadgets": "devices",
+    "gadget": "devices",
+    "hardware": "devices",
+    "equipment": "devices",
+    "possessions": "possessions",
+    "possession": "possessions",
+    "belongings": "possessions",
+    "items": "possessions",
+    "things": "possessions",
+    "important_dates": "important_dates",
+    "important dates": "important_dates",
+    "important-date": "important_dates",
+    "dates": "important_dates",
+    "date": "important_dates",
+    "events": "important_dates",
+    "anniversaries": "important_dates",
+    "birthdays": "important_dates",
     "general": "general",
     "other": "general",
     "misc": "general",
     "miscellaneous": "general",
+    "unknown": "general",
 }
 
 
@@ -55,6 +142,319 @@ def normalize_category(value):
     # the "short_term" key used everywhere else.
     key = re.sub(r"[\s\-]+", "_", str(value).strip().strip("\"'").casefold())
     return _CATEGORY_ALIASES.get(key)
+
+
+# ---- Nova-perspective normalization ----------------------------------------
+# Memories are stored from the assistant's point of view: "I like espresso"
+# becomes "User likes espresso". This keeps recall and prompt injection clear
+# no matter who wrote the original phrase.
+
+_IRREGULAR_VERBS = {
+    "am": "is",
+    "is": "is",
+    "are": "are",
+    "was": "was",
+    "were": "were",
+    "have": "has",
+    "has": "has",
+    "had": "had",
+    "do": "does",
+    "does": "does",
+    "did": "did",
+    "go": "goes",
+    "be": "is",
+    "will": "will",
+    "would": "would",
+    "can": "can",
+    "could": "could",
+    "should": "should",
+    "may": "may",
+    "might": "might",
+    "must": "must",
+}
+
+_ADVERB_RE = r"(?:really|also|usually|often|always|sometimes|still|just|never|actually|mostly|probably)"
+
+
+def _third_person(verb):
+    """Return the simple present third-person form of an English verb."""
+    word = verb.casefold()
+    if word in _IRREGULAR_VERBS:
+        return _IRREGULAR_VERBS[word]
+    if word.endswith(("s", "sh", "ch", "x", "z", "o")):
+        return verb + "es"
+    if len(verb) > 1 and verb.endswith("y") and verb[-2] not in "aeiou":
+        return verb[:-1] + "ies"
+    return verb + "s"
+
+
+def normalize_memory_text(text):
+    """Normalize a memory to third person ("User ...") and tidy whitespace."""
+    text = " ".join(str(text).split()).strip().strip("\"'").strip()
+    if not text:
+        return ""
+
+    # Contractions and negations first, so the generic verb helper sees the
+    # expanded words. Both straight and curly apostrophes are accepted.
+    replacements = [
+        (r"\bI['’]m\b", "User is"),
+        (r"\bI['’]ve\b", "User has"),
+        (r"\bI['’]ll\b", "User will"),
+        (r"\bI['’]d\b", "User would"),
+        (r"\bI\s+don['’]?t\b", "User does not"),
+        (r"\bI\s+can['’]?t\b", "User cannot"),
+        (r"\bI\s+won['’]?t\b", "User will not"),
+        (r"\bI\s+isn['’]?t\b", "User is not"),
+    ]
+    for pattern, replacement in replacements:
+        text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
+
+    # "I <adverb?> <verb>" -> "User <adverb?> <third-person verb>".
+    verb_re = re.compile(
+        r"\bI\s+((?:" + _ADVERB_RE + r")\s+)?([A-Za-z]+)\b", re.IGNORECASE
+    )
+
+    def _verb_repl(match):
+        adverb = match.group(1) or ""
+        verb = match.group(2)
+        # Leave a word that is already part of "User ..." alone.
+        if verb.casefold() in {"user", "users"}:
+            return "User"
+        return f"User {adverb}{_third_person(verb)}"
+
+    text = verb_re.sub(_verb_repl, text)
+
+    # Possessives and object pronouns. Order matters: myself before my.
+    text = re.sub(r"\bmyself\b", "the user", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bmine\b", "User's", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bmy\b", "User's", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bme\b", "the user", text, flags=re.IGNORECASE)
+    # A lone remaining "I" (for example in a list) becomes User.
+    text = re.sub(r"\bI\b", "User", text)
+
+    # After an "I ..." clause, "my" reads more naturally as "their"
+    # ("I love my laptop" -> "User loves their laptop").
+    while True:
+        updated = re.sub(r"(User\b[^.!?]*?)\bUser's\b", r"\1their", text, count=1)
+        if updated == text:
+            break
+        text = updated
+
+    # Tidy double spaces and stray possessive casing like "User's".
+    text = " ".join(text.split())
+    return text[: config.MEMORY_MAX_CHARS].rstrip()
+
+
+# Keep a short alias for callers/tests that use the Nova name.
+normalize_perspective = normalize_memory_text
+
+
+# ---- Category evidence rules ------------------------------------------------
+# Each category has weighted keyword evidence. A category wins only when it has
+# at least one clear signal; otherwise the memory falls back to "general".
+# Weights are deliberately small so specific content words (e.g. "dog",
+# "birthday", "employer") beat generic verbs like "like" or "work".
+_CATEGORY_EVIDENCE = {
+    "short_term": [
+        (r"\b(today|tonight|tomorrow|right now|currently|this week|this weekend)\b", 3),
+        (
+            r"\b(remind|reminder|todo|to-do|working on|need to|plan to|planning to|"
+            r"going to|about to|this morning|this afternoon|this evening)\b",
+            2,
+        ),
+        (
+            r"^\s*(?:hi|hello|hey|howdy|yo|good morning|good afternoon|"
+            r"good evening|good night|bye|goodbye|thanks|thank you|thx|cheers)\b",
+            3,
+        ),
+    ],
+    "personal": [
+        (r"\b(name is|age|years old|born|birthplace|pronouns?|nickname)\b", 3),
+        (r"\b(named|called)\b", 1),
+        (r"\b(?:i am|i'm|user is)\s+(?:a|an)\s+\w+", 1),
+    ],
+    "preferences": [
+        (
+            r"\b(like|likes|love|loves|hate|hates|dislike|dislikes|enjoy|enjoys|"
+            r"rather|allergic)\b",
+            1,
+        ),
+        (r"\b(favorite|favourite|prefer|prefers|preference|preferences)\b", 2),
+    ],
+    "routine": [
+        (
+            r"\b(every|each day|each morning|each evening|daily|weekly|monthly|"
+            r"usually|always|routine|schedule|habit)\b",
+            2,
+        ),
+        (
+            r"\b(mornings?|evenings?|afternoons?|nights?|weekends?|mondays?|"
+            r"tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b",
+            1,
+        ),
+    ],
+    "projects": [
+        (r"\b(project|projects|prototype|build|builds|building)\b", 2),
+        (r"\b(developing|designing|creating|making|fabricating|coding)\b", 1),
+    ],
+    "work": [
+        (
+            r"\b(job|career|profession|employer|boss|coworker|colleague|office|"
+            r"workplace|work at|works at|work for|works for|shift|client|company|"
+            r"business|freelance|salary|retired|unemployed)\b",
+            3,
+        ),
+        (r"\b(work|works|working)\b", 1),
+    ],
+    "education": [
+        (
+            r"\b(school|college|university|student|degree|major|class|course|"
+            r"studying|study|studies|exam|homework|teacher|professor|graduate|"
+            r"semester|lesson|tuition)\b",
+            2,
+        ),
+    ],
+    "family": [
+        (
+            r"\b(mom|mother|dad|father|parents?|brother|sister|sibling|son|"
+            r"daughter|kid|kids|child|children|wife|husband|spouse|family|aunt|"
+            r"uncle|cousin|grandma|grandmother|grandpa|grandfather|nephew|niece)\b",
+            2,
+        ),
+    ],
+    "relationships": [
+        (
+            r"\b(girlfriend|boyfriend|partner|best friend|friends?|married|"
+            r"dating|fiance|fiancee|engaged|roommate|neighbor|relationship|"
+            r"ex-wife|ex-husband)\b",
+            2,
+        ),
+    ],
+    "pets": [
+        (
+            r"\b(dog|dogs|puppy|puppies|cat|cats|kitten|kittens|pet|pets|bird|"
+            r"parrot|fish|aquarium|hamster|rabbit|bunny|horse|turtle|lizard|"
+            r"snake|guinea pig)\b",
+            2,
+        ),
+    ],
+    "health": [
+        (
+            r"\b(doctor|physician|nurse|hospital|clinic|medication|medicine|pills?"
+            r"|meds|diagnosis|therapy|therapist|allergy|allergic|asthma|diabetes|"
+            r"pain|migraine|illness|disease|symptom|symptoms|surgery|prescription|"
+            r"mental health|anxiety|depression|diet|weight|vitamin)\b",
+            2,
+        ),
+        (r"\b(sick|unwell|injured|recovering)\b", 1),
+    ],
+    "location": [
+        (r"\b(live|lives|living)\s+(?:in|at|near)\b", 3),
+        (r"\b(moved to|lives at|located in|based in|hometown)\b", 3),
+        (
+            r"\b(address|city|town|country|state|zip|postal code|timezone|"
+            r"neighborhood|apartment|house)\b",
+            2,
+        ),
+        (r"\b(home|town)\b", 1),
+    ],
+    "hobbies": [
+        (
+            r"\b(hobby|hobbies|reading|hiking|fishing|painting|cooking|baking|"
+            r"gardening|photography|gaming|video games|guitar|piano|drums|chess|"
+            r"woodworking|knitting|sewing|cycling|running|swimming|travel|"
+            r"traveling|sports|soccer|basketball|football|baseball|camping|"
+            r"astronomy|3d printing|electronics)\b",
+            2,
+        ),
+    ],
+    "goals": [
+        (r"\b(goal|goals|aspiration|aspirations|dream|dreams)\b", 3),
+        (r"\b(hope to|someday|in the future|intend to|aim to|aiming to|working toward)\b", 2),
+        (r"\b(want to|saving up|save up|planning for)\b", 1),
+    ],
+    "skills": [
+        (
+            r"\b(skill|skills|talent|fluent|proficient|proficiency|expert|"
+            r"good at|great at|know how to|can code|can speak|experienced in|"
+            r"certified)\b",
+            2,
+        ),
+    ],
+    "technology": [
+        (
+            r"\b(technology|tech|software|programming|program|python|javascript|"
+            r"typescript|java|c\+\+|linux|unix|artificial intelligence|machine "
+            r"learning|\bai\b|code|coding|app|application|api|database|server|"
+            r"network|internet|web|website|cloud|raspberry pi|arduino|docker|git|"
+            r"algorithm)\b",
+            2,
+        ),
+    ],
+    "devices": [
+        (
+            r"\b(phone|smartphone|iphone|android|laptop|desktop|computer|pc|"
+            r"tablet|ipad|camera|printer|scanner|microphone|headphones|headset|"
+            r"monitor|keyboard|mouse|drone|robot|smartwatch|device|devices|gadget|"
+            r"gadgets|console|playstation|xbox|nintendo)\b",
+            2,
+        ),
+    ],
+    "possessions": [
+        (
+            r"\b(own|owns|owned|possess|possesses|possession|possessions|"
+            r"belongings|belongs to|bought|purchased|car|truck|motorcycle|bike|"
+            r"bicycle|tool|tools|toolbox|collection|collects|jewelry|furniture|"
+            r"equipment|keepsake)\b",
+            2,
+        ),
+    ],
+    "important_dates": [
+        (
+            r"\b(birthday|bday|anniversary|wedding|date of birth|graduation|"
+            r"important date|important dates|due date)\b",
+            3,
+        ),
+        (
+            r"\b(?:january|february|march|april|may|june|july|august|september|"
+            r"october|november|december)\s+\d{1,2}(?:st|nd|rd|th)?\b",
+            2,
+        ),
+        (r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", 1),
+    ],
+}
+
+# Compiled once at import time. Using a separate priority list breaks ties in
+# favour of specific content categories over broad ones.
+_COMPILED_EVIDENCE = {
+    category: [
+        (re.compile(pattern, re.IGNORECASE), weight)
+        for pattern, weight in rules
+    ]
+    for category, rules in _CATEGORY_EVIDENCE.items()
+}
+_CATEGORY_PRIORITY = (
+    "important_dates",
+    "pets",
+    "family",
+    "relationships",
+    "work",
+    "education",
+    "projects",
+    "skills",
+    "health",
+    "location",
+    "devices",
+    "possessions",
+    "technology",
+    "hobbies",
+    "goals",
+    "routine",
+    "preferences",
+    "short_term",
+    "personal",
+    "general",
+)
 
 
 def _write_memories(memories):
@@ -76,9 +476,8 @@ def _write_memories(memories):
 def _trim_short_term(memories):
     """Keep only the newest MAX_SHORT_TERM_MEMORIES short-term entries.
 
-    Other categories (personal, preferences, routine, general) are never
-    trimmed here. The list is stored oldest-first, so the oldest short-term
-    indexes are removed first.
+    Other categories are never trimmed here. The list is stored oldest-first,
+    so the oldest short-term indexes are removed first.
     """
     short_indices = [
         i for i, m in enumerate(memories) if m.get("category") == "short_term"
@@ -86,7 +485,6 @@ def _trim_short_term(memories):
     overflow = len(short_indices) - config.MAX_SHORT_TERM_MEMORIES
     if overflow <= 0:
         return list(memories), []
-    # Using a set makes the `i in drop` check O(1) instead of scanning a list.
     drop = set(short_indices[:overflow])
     kept = []
     removed = []
@@ -117,7 +515,7 @@ def load_memories():
                     category = normalize_category(item.get("category"))
                 else:
                     continue
-                text = " ".join(text.split()).strip()[: config.MEMORY_MAX_CHARS]
+                text = normalize_memory_text(text)[: config.MEMORY_MAX_CHARS]
                 if text:
                     memories.append(
                         {
@@ -131,8 +529,9 @@ def load_memories():
     except (OSError, ValueError):
         print(f"Warning: could not read memories from {MEMORY_FILE}")
     memories, _ = _trim_short_term(memories)
+    # 200-entry safety cap: never let the memory file grow without bound.
     with _lock:
-        _memories[:] = memories[-config.MAX_MEMORIES:]
+        _memories[:] = memories[-config.MAX_MEMORIES :]
     return len(_memories)
 
 
@@ -149,13 +548,12 @@ def categories_payload():
 
 
 def add_memory(text, category=None):
-    """Add one memory, skip duplicates, and enforce the short-term limit."""
-    # Collapse extra whitespace so "hi   knox" and "hi knox" count as the same.
-    text = " ".join(str(text).split()).strip().strip("\"'").strip()
+    """Add one memory, normalize perspective, skip duplicates, and cap size."""
+    text = normalize_memory_text(text)
     if not text:
         return False
     text = text[: config.MEMORY_MAX_CHARS].rstrip()
-    # If no category was supplied, guess one from keywords.
+    # If no category was supplied, guess one from category evidence.
     category = normalize_category(category) or guess_memory_category(text)
     key = text.casefold()  # case-insensitive duplicate check
     removed = []
@@ -175,7 +573,7 @@ def add_memory(text, category=None):
 
 
 def delete_memory(text):
-    key = " ".join(str(text).split()).strip().casefold()
+    key = normalize_memory_text(text).casefold()
     if not key:
         return False
     with _lock:
@@ -211,12 +609,26 @@ def refine_memory_category(text, category):
     return category
 
 
-def resolve_memory_category(text, model_category=None):
-    """Use strong keyword signals first, then the model's category.
+def category_evidence(text):
+    """Return {category: score} for every category that has keyword evidence."""
+    value = str(text).casefold()
+    scores = {}
+    for category, rules in _COMPILED_EVIDENCE.items():
+        score = 0
+        for pattern, weight in rules:
+            # Count distinct matching cues in each rule so a sentence with two
+            # strong signals ("building a robot prototype") scores above one
+            # weak/incidental match. Identical repeats only count once.
+            found = {match.group(0).strip() for match in pattern.finditer(value)}
+            if found:
+                score += weight * len(found)
+        if score:
+            scores[category] = score
+    return scores
 
-    Keywords come first because they are instant and predictable. The model's
-    answer is only used when no keyword clearly matches.
-    """
+
+def resolve_memory_category(text, model_category=None):
+    """Use strong keyword evidence first, then the model's category, then general."""
     guessed = guess_memory_category(text)
     if guessed != config.DEFAULT_MEMORY_CATEGORY:
         return refine_memory_category(text, guessed)
@@ -226,51 +638,18 @@ def resolve_memory_category(text, model_category=None):
     return config.DEFAULT_MEMORY_CATEGORY
 
 
-_GREETING_ONLY_RE = re.compile(
-    r"^\s*(?:hi|hello|hey|howdy|yo|good morning|good afternoon|good evening|"
-    r"good night|bye|goodbye|thanks|thank you|thx|cheers)\b",
-    re.IGNORECASE,
-)
-
-
 def guess_memory_category(text):
-    """Keyword fallback used when the decision model cannot be reached.
-
-    Order matters: short-term patterns are checked before routine/preferences
-    so phrases like "today I feel like..." land in short_term.
-    """
-    # Search lowercase text so "Today" and "today" behave the same.
-    lower = str(text).casefold()
-    if _GREETING_ONLY_RE.match(lower):
-        return "short_term"
-    if re.search(
-        r"\b(today|tonight|tomorrow|right now|currently|this week|this weekend|"
-        r"remind|reminder|todo|to-do|working on|need to|plan to|planning to|"
-        r"going to|about to)\b",
-        lower,
-    ):
-        return "short_term"
-    if re.search(
-        r"\b(every|each day|daily|weekly|monthly|usually|routine|schedule|habit|"
-        r"mornings?|evenings?|afternoons?|nights?|weekends?|mondays?|tuesdays?|"
-        r"wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b",
-        lower,
-    ):
-        return "routine"
-    if re.search(
-        r"\b(like[sd]?|love[sd]?|hate[sd]?|dislike[sd]?|enjoy[sd]?|favorite|"
-        r"favourite|prefer(?:s|red|ence)?|rather|allergic)\b",
-        lower,
-    ):
-        return "preferences"
-    if re.search(
-        r"\b(name is|named|called|live[sd]? in|born|birthday|wife|husband|"
-        r"partner|girlfriend|boyfriend|son|daughter|kids?|child|children|dogs?|"
-        r"cats?|pets?|job|works? at|family|brother|sister|mom|dad|age|years old)\b",
-        lower,
-    ):
-        return "personal"
-    return config.DEFAULT_MEMORY_CATEGORY
+    """Pick the category with the strongest keyword evidence, else general."""
+    scores = category_evidence(text)
+    if not scores:
+        return config.DEFAULT_MEMORY_CATEGORY
+    # Highest score wins; _CATEGORY_PRIORITY (lower index = higher priority)
+    # breaks ties in favour of specific categories.
+    best = min(
+        scores,
+        key=lambda cat: (-scores[cat], _CATEGORY_PRIORITY.index(cat)),
+    )
+    return refine_memory_category(text, best)
 
 
 def heuristic_memory_category(text):
@@ -281,8 +660,9 @@ def heuristic_memory_category(text):
     return category if category != config.DEFAULT_MEMORY_CATEGORY else None
 
 
-# Simple keyword matching for memory injection. Stopwords are common words
-# like "the", "and", "please" that would make every message match every memory.
+# ---- Fuzzy / synonym-aware recall ------------------------------------------
+# Simple keyword matching plus synonym expansion and typo tolerance. Stopwords
+# are common words like "the", "and", "please" that would match everything.
 _WORD_RE = re.compile(r"[a-z0-9']+")
 _STOPWORDS = frozenset(
     """
@@ -297,6 +677,80 @@ _STOPWORDS = frozenset(
     """.split()
 )
 
+# Synonym groups: any two words in the same group are considered a recall
+# match. Keep the first word in each row as the canonical form.
+_SYNONYM_GROUPS = (
+    ("dog", "puppy", "puppies", "hound", "canine"),
+    ("cat", "kitten", "kittens", "feline"),
+    ("pet", "animal"),
+    ("car", "vehicle", "automobile", "truck", "suv"),
+    ("bike", "bicycle", "cycle"),
+    ("phone", "mobile", "cell", "cellphone", "smartphone"),
+    ("laptop", "notebook", "computer", "pc", "desktop"),
+    ("work", "job", "career", "employment", "profession", "occupation"),
+    ("home", "house", "apartment", "flat", "residence", "hometown"),
+    ("live", "reside", "dwell", "lives", "resides"),
+    ("city", "town", "village", "municipality"),
+    ("country", "nation"),
+    ("like", "love", "enjoy", "adore", "prefer", "fond", "favorite", "favourite"),
+    ("hate", "dislike", "detest", "loathe"),
+    ("allergy", "allergic", "allergies"),
+    ("medicine", "medication", "meds", "pills", "pill", "prescription"),
+    ("doctor", "physician", "gp", "medic"),
+    ("sick", "ill", "unwell", "disease", "illness"),
+    ("mom", "mother", "mum", "mama"),
+    ("dad", "father", "papa"),
+    ("kid", "child", "children", "kids", "son", "daughter"),
+    ("sibling", "brother", "sister", "relative", "relatives"),
+    ("wife", "spouse", "husband", "partner"),
+    ("friend", "buddy", "pal", "mate"),
+    ("girlfriend", "boyfriend"),
+    ("project", "build", "prototype", "creation"),
+    ("goal", "aim", "target", "dream", "aspiration", "ambition"),
+    ("hobby", "interest", "pastime", "activity"),
+    ("skill", "talent", "ability", "strength"),
+    ("technology", "tech", "software", "computing"),
+    ("device", "gadget", "electronics", "hardware"),
+    ("own", "owns", "possess", "possesses", "have", "has", "bought", "purchased"),
+    ("name", "named", "called", "call"),
+    ("birthday", "bday", "dob"),
+    ("anniversary", "anniversaries"),
+    ("study", "learn", "studying", "learning"),
+    ("school", "college", "university", "academy"),
+    ("teacher", "professor", "instructor", "tutor"),
+    ("code", "coding", "programming", "program", "develop"),
+    ("read", "reading", "books"),
+    ("music", "songs", "song"),
+    ("game", "gaming", "games"),
+    ("travel", "traveling", "travelling", "trip", "vacation"),
+    ("guitar", "instrument"),
+    ("tool", "tools", "equipment"),
+    ("important", "special", "key"),
+    ("date", "day"),
+    ("remember", "recall", "know"),
+)
+# Build connected components so overlapping synonym groups always map to the
+# same canonical word (for example work/job/career/employment).
+_SYNONYM_ADJ = {}
+for _group in _SYNONYM_GROUPS:
+    for _word in _group:
+        _SYNONYM_ADJ.setdefault(_word, set()).update(_group)
+_SYNONYM_MAP = {}
+for _word in _SYNONYM_ADJ:
+    if _word in _SYNONYM_MAP:
+        continue
+    _seen = set()
+    _stack = [_word]
+    while _stack:
+        _current = _stack.pop()
+        if _current in _seen:
+            continue
+        _seen.add(_current)
+        _stack.extend(_SYNONYM_ADJ.get(_current, ()))
+    _canonical = min(_seen)
+    for _item in _seen:
+        _SYNONYM_MAP[_item] = _canonical
+
 
 def _keywords(text):
     """Turn text into a set of useful lowercase words for overlap matching."""
@@ -305,15 +759,93 @@ def _keywords(text):
         word = raw.replace("'s", "").strip("'")
         if len(word) < 3 or word in _STOPWORDS:
             continue
-        # Very simple plural handling: "dogs" -> "dog", but keep "class".
-        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        # Very simple plural handling: "dogs" -> "dog", "babies" -> "baby".
+        if len(word) > 4 and word.endswith("ies"):
+            word = word[:-3] + "y"
+        elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
         words.add(word)
     return words
 
 
+def _canonical_keywords(text):
+    """Return canonical keywords, expanding known synonyms."""
+    result = set()
+    for word in _keywords(text):
+        result.add(_SYNONYM_MAP.get(word, word))
+    return result
+
+
+def _edit_distance_at_most_one(a, b):
+    """Small O(n) check for a single insertion/deletion/substitution."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = j = 0
+    edited = False
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+            continue
+        if edited:
+            return False
+        edited = True
+        if len(a) == len(b):
+            i += 1
+            j += 1
+        else:
+            j += 1
+    return True
+
+
+def _fuzzy_equal(a, b):
+    """Return True when two tokens match closely enough for fuzzy recall."""
+    if a == b:
+        return True
+    if min(len(a), len(b)) < 4:
+        return False
+    if abs(len(a) - len(b)) <= 1 and _edit_distance_at_most_one(a, b):
+        return True
+    # SequenceMatcher catches common transpositions such as "piza"/"pizza".
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.82
+
+
+def _recall_score(query_words, memory):
+    """Score one memory against a query using exact, synonym, and fuzzy hits."""
+    memory_words = _keywords(memory.get("text", ""))
+    if not query_words or not memory_words:
+        return 0
+    query_canon = {_SYNONYM_MAP.get(w, w) for w in query_words}
+    memory_canon = {_SYNONYM_MAP.get(w, w) for w in memory_words}
+
+    exact = query_canon & memory_canon
+    score = len(exact) * 2
+
+    # Fuzzy matching on canonical words not already matched exactly. Each
+    # query word can contribute at most one fuzzy hit.
+    remaining_query = query_canon - exact
+    remaining_memory = memory_canon - exact
+    for q_word in remaining_query:
+        for m_word in remaining_memory:
+            if _fuzzy_equal(q_word, m_word):
+                score += 1
+                break
+    # Also compare the original surface forms so a typo of a synonym (for
+    # example "siter" against "sister") still matches.
+    for q_raw in query_words:
+        for m_raw in memory_words:
+            if q_raw != m_raw and _fuzzy_equal(q_raw, m_raw):
+                score += 1
+                break
+    return score
+
+
 def relevant_memories(query_text, limit=config.MAX_INJECTED_MEMORIES):
-    """Return saved memories that share useful keywords with the query."""
+    """Return saved memories matching the query by keyword, synonym, or typo."""
     query_words = _keywords(query_text)
     if not query_words:
         return []
@@ -321,10 +853,10 @@ def relevant_memories(query_text, limit=config.MAX_INJECTED_MEMORIES):
         memories = [dict(m) for m in _memories]
     scored = []
     for memory in memories:
-        overlap = query_words & _keywords(memory["text"])
-        if overlap:
+        score = _recall_score(query_words, memory)
+        if score:
             category = memory.get("category") or config.DEFAULT_MEMORY_CATEGORY
-            scored.append((len(overlap), memory["created"], category, memory["text"]))
+            scored.append((score, memory.get("created", ""), category, memory["text"]))
     scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return [
         {"text": text, "category": category}
@@ -374,35 +906,59 @@ def extract_remember_fact(text):
 
 # Instructions sent to the small decision model when a message is ambiguous.
 # Keeping the prompt here makes the model's job easier to read and edit.
+_CATEGORY_LIST_PROMPT = "|".join(config.MEMORY_CATEGORIES)
+
 DECISION_SYSTEM_PROMPT = (
     "Decide if the user's latest message contains a lasting fact about the "
     "user worth remembering.\n"
     "Reply with JSON only: {\"save\": true/false, \"category\": "
-    "\"short_term|personal|preferences|routine|general\"}.\n"
+    f"\"{_CATEGORY_LIST_PROMPT}\"}}.\n"
     "save=true only for lasting facts, preferences, routines, personal "
-    "details, or current tasks/plans about the user. save=false for questions, "
-    "commands, greetings, thanks, compliments, insults, or small talk.\n"
-    "category: short_term=current task, plan, or greeting today/soon; personal=name, "
-    "age, location, family, pets, job, health; preferences=likes, dislikes, "
-    "favorites; routine=recurring habits or schedules; general=other lasting "
-    "fact.\n"
+    "details, projects, work, education, family, relationships, pets, health, "
+    "location, hobbies, goals, skills, technology, devices, possessions, "
+    "important dates, or current tasks/plans about the user. save=false for "
+    "questions, commands, greetings, thanks, compliments, insults, or small "
+    "talk.\n"
+    "category: short_term=current task, plan, or greeting today/soon; "
+    "personal=identity, age, name; preferences=likes, dislikes, favorites; "
+    "routine=recurring habits or schedules; projects=things being built or "
+    "created; work=job or career; education=school or learning; family=relatives; "
+    "relationships=friends or partners; pets=animals; health=medical or wellness; "
+    "location=places and homes; hobbies=activities and interests; goals=future "
+    "plans; skills=abilities; technology=software or computing; devices=gadgets "
+    "and hardware; possessions=owned items; important_dates=birthdays, "
+    "anniversaries, key dates; general=any other lasting fact.\n"
     "When unsure, use save=false."
 )
 
 CATEGORY_SYSTEM_PROMPT = (
     "You classify one saved memory about the user into exactly one category.\n"
     "- short_term: temporary context, current activity/task, immediate plans, "
-    "reminders, greetings/small talk, one-time things happening today or soon\n"
-    "- personal: identity and personal details (name, age, location, family, "
-    "pets, work, health, background)\n"
+    "reminders, greetings, one-time things happening today or soon\n"
+    "- personal: identity and personal details (name, age, background)\n"
     "- preferences: likes, dislikes, favorites, preferred settings or styles\n"
-    "- routine: recurring habits, schedules, or regular practices (every "
-    "morning, usually, weekly); not one-time activities\n"
+    "- routine: recurring habits, schedules, or regular practices\n"
+    "- projects: things the user is building, designing, or creating\n"
+    "- work: job, career, employer, workplace, or business\n"
+    "- education: school, college, courses, studying, or teaching\n"
+    "- family: parents, siblings, children, spouse, or relatives\n"
+    "- relationships: friends, partners, dating, marriage, or social ties\n"
+    "- pets: animals and pets\n"
+    "- health: medical conditions, medication, fitness, diet, or wellbeing\n"
+    "- location: home, city, country, address, or places\n"
+    "- hobbies: activities, interests, games, sports, music, or crafts\n"
+    "- goals: future plans, dreams, aims, or aspirations\n"
+    "- skills: abilities, languages, talents, or expertise\n"
+    "- technology: software, programming, computers, AI, or networks\n"
+    "- devices: phones, laptops, cameras, gadgets, or hardware\n"
+    "- possessions: items the user owns or collects\n"
+    "- important_dates: birthdays, anniversaries, weddings, key dates\n"
     "- general: any other lasting fact\n"
     "Rules: words like today, tonight, tomorrow, now, currently, this week, "
     "or a one-time activity mean short_term, never routine. Words like every, "
-    "daily, weekly, usually, or always mean routine.\n"
-    "Reply with ONLY JSON: {\"category\": \"one of the five category names\"}"
+    "daily, weekly, usually, or always mean routine. If there is no clear "
+    "evidence for a category, choose general.\n"
+    "Reply with ONLY JSON: {\"category\": \"one of the twenty category names\"}"
 )
 
 # Messages that are only short acknowledgements; they are not worth saving.
@@ -427,8 +983,7 @@ _REACTION_ONLY_RE = re.compile(
 
 
 def clean_memory_text(text):
-    text = " ".join(str(text).split()).strip().strip("\"'").strip()
-    return text[: config.MEMORY_MAX_CHARS].rstrip()
+    return normalize_memory_text(text)
 
 
 def _is_skippable_message(text):
@@ -471,8 +1026,8 @@ def heuristic_decision(text):
             "text": "",
             "category": config.DEFAULT_MEMORY_CATEGORY,
         }
-    # 3. Keyword categories (personal, preferences, routine, short-term) save
-    #    the user's own wording, so the model cannot invent extra details.
+    # 3. Keyword evidence saves the user's own wording (normalized to the
+    #    assistant's third-person perspective).
     category = guess_memory_category(text)
     if category != config.DEFAULT_MEMORY_CATEGORY:
         fact = clean_memory_text(text)
@@ -538,10 +1093,10 @@ def decide_memory(text, recent_messages=None):
 
 
 def classify_memory_category(text):
-    """Pick a category, using keywords first and the decision model only for
-    ambiguous memories."""
+    """Pick a category, using keyword evidence first and the decision model only
+    for ambiguous memories."""
     guessed = guess_memory_category(text)
-    # A non-default guess means a keyword gave us a confident answer.
+    # A non-general guess means the evidence rules gave a confident answer.
     if guessed != config.DEFAULT_MEMORY_CATEGORY:
         return refine_memory_category(text, guessed)
     data = ollama.ask_json_model(
@@ -573,12 +1128,13 @@ def process_turn_memories(user_text, recent_messages, tagged_facts=()):
 
         # Knox can also emit hidden [REMEMBER: ...] facts in its reply. Save
         # those too, but skip a duplicate of what the user message already saved.
+        saved_key = (
+            normalize_memory_text(decision["text"]).casefold()
+            if decision and decision["save"] and decision["text"]
+            else ""
+        )
         for fact in tagged_facts:
-            if (
-                decision
-                and decision["save"]
-                and decision["text"].casefold() == fact.casefold()
-            ):
+            if saved_key and normalize_memory_text(fact).casefold() == saved_key:
                 continue
             add_memory(fact, classify_memory_category(fact))
     except Exception as exc:

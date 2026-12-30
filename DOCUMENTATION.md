@@ -9,6 +9,9 @@ functions say which tool they control:
 - `Ollama_*` — chat and model control
 - `Whisper_*` — speech-to-text
 - `Piper_*` — text-to-speech
+- `Blurt_*` — spontaneous background blurts
+- `Camera_*` — RAM-only camera snapshots and explicit saves
+- `Module_*` — explicit plug-in module lifecycle
 
 The examples below use those named functions.
 
@@ -65,6 +68,18 @@ server.Piper_start()              # load Piper voice now
 server.Piper_speak("hello")       # say it out loud
 server.Piper_save("hello", "out.wav")  # save WAV without playing
 server.Piper_play("out.wav")      # play an existing WAV
+server.Piper_stop()               # barge-in: interrupt speech
+
+# Spontaneous blurts
+server.Blurt_start()              # start idle loop (default 180s)
+server.Blurt_toggle()             # flip ON/OFF
+server.Blurt_trigger()            # trigger one immediately
+server.Blurt_poll()               # get/clear queued blurts
+
+# Camera (RAM-only unless explicitly saved)
+server.Camera_snapshot()          # base64 JPEG data in memory
+server.Camera_save()              # explicitly save + auto-cleanup
+server.Camera_cleanup()           # remove old/excess captures
 ```
 
 ### Install optional voice packages
@@ -93,10 +108,12 @@ Code/
     config.py          <-- settings and file paths
     backend.py         <-- main app logic
     ollama.py          <-- talks to Ollama
-    memory.py          <-- saved memories
-    mood.py            <-- mood value
-    tts.py             <-- Piper text-to-speech
-    stt.py             <-- Whisper speech-to-text
+    memory.py          <-- saved memories and fuzzy recall
+    mood.py            <-- mood value and sentiment fallback
+    tts.py             <-- Piper text-to-speech and barge-in
+    stt.py             <-- Whisper speech-to-text and filtering
+    blurt.py           <-- spontaneous blurts
+    camera.py          <-- RAM-only camera and explicit saves
     html_server.py     <-- web routes and static files
     modules/           <-- auto-loaded plug-in modules + templates
   examples/            <-- small example scripts
@@ -188,8 +205,17 @@ keep-alive time is controlled by environment variables (see Configuration).
 
 ### Memories
 
-Memories have five categories: `short_term`, `personal`, `preferences`,
-`routine`, and `general`. Short-term memories keep the newest 10 entries.
+Memories use twenty categories in this order: `short_term`, `personal`,
+`preferences`, `routine`, `projects`, `work`, `education`, `family`,
+`relationships`, `pets`, `health`, `location`, `hobbies`, `goals`, `skills`,
+`technology`, `devices`, `possessions`, `important_dates`, and `general`.
+Short-term memories keep the newest 10 entries, and the entire store is capped
+at 200 entries.
+
+Text is normalized to a consistent assistant perspective before saving (for
+example, `I like tea` is stored as `User likes tea`). Category selection uses
+weighted keyword evidence, then the decision model for ambiguous entries, and
+falls back to `general` when nothing supports another category.
 
 #### `server.remember(text, category=None)`
 
@@ -220,10 +246,12 @@ server.forget("I like espresso")
 
 #### `server.find_memories(query, limit=6)`
 
-Returns saved memories whose keywords match the query.
+Returns saved memories matching the query using exact keywords, synonym
+expansion, and fuzzy typo tolerance.
 
 ```python
-matches = server.find_memories("espresso")
+matches = server.find_memories("puppy")   # also matches memories about a dog
+matches = server.find_memories("piza")    # also matches pizza
 ```
 
 ---
@@ -232,7 +260,9 @@ matches = server.find_memories("espresso")
 
 Mood is a whole number from **-5** (mad) to **+5** (happy) and is saved in
 `Code/mood.json`. Clear insults and praise change it automatically during
-chat.
+chat. When the fast keyword sentiment check finds nothing, the local decision
+model checks the message in the background and the web UI keeps polling
+`/api/mood` for the result.
 
 #### `server.get_mood()`
 
@@ -321,6 +351,19 @@ Plays an existing WAV file with `aplay` or `paplay`.
 server.Piper_play("output.wav")
 ```
 
+#### `server.Piper_stop()`
+
+Barge-in: terminates current playback and cancels any queued speech. Returns
+`True`.
+
+```python
+server.Piper_stop()
+```
+
+Before synthesis, Piper strips hidden mood/memory tags and markdown formatting.
+TTS is skipped automatically while `stt.is_recording()` is true (for example
+while the browser microphone or `arecord` is active).
+
 ---
 
 ### Whisper (speech-to-text)
@@ -346,15 +389,19 @@ path = server.Whisper_record(seconds=8)
 
 #### `server.Whisper_transcribe(audio_path)`
 
-Transcribes an existing audio file to text using faster-whisper.
+Transcribes an existing audio file to text using faster-whisper with
+`vad_filter=True` (Silero VAD) and `condition_on_previous_text=False`. Silent
+clips and common Whisper hallucinations are filtered out. Browser recordings
+also use an adaptive client-side VAD toggle (auto-stop on silence / no-speech
+timeout).
 
 ```python
 text = server.Whisper_transcribe("voice_note.wav")
 print(text)
 ```
 
-WAV files are read directly. Other formats are converted with `ffmpeg` if it is
-installed.
+WAV files are read directly. Other formats (including browser WebM/Opus
+uploads) are converted with `ffmpeg` if it is installed.
 
 #### `server.Whisper_listen(audio_path=None, seconds=5)`
 
@@ -384,10 +431,84 @@ print("Knox said:", reply)
 
 In the **web interface**:
 
-- Click **MIC** to record from the microphone and send the transcription.
-- Toggle **VOICE: ON/OFF** to speak Knox's replies out loud.
-- The endpoints behind these buttons are `POST /api/voice/listen` and
-  `POST /api/voice/speak`.
+- Click **MIC** to record with the browser's `MediaRecorder`. A live level
+  meter and timer appear; **CANCEL** or **Esc** aborts the recording. **VAD:
+  ON/OFF** toggles browser voice activity detection: an adaptive noise floor
+  starts the speech state, recording auto-stops after about 1.1 seconds of
+  silence, and a clip with no speech within 8 seconds is cancelled as *NO
+  SPEECH DETECTED*. The clip is uploaded to `POST /api/voice/transcribe` and
+  the transcription is sent.
+- Toggle **VOICE: ON/OFF** to speak Knox's replies out loud. Playback
+  prefers `pw-play` (PipeWire default sink, so a connected Bluetooth speaker
+  works when it is the default sink), then `paplay`, then `aplay`.
+- Sending a new message or starting the mic calls `POST /api/voice/stop`
+  (barge-in) to interrupt current and queued speech. While recording, the page
+  reports `POST /api/voice/recording` so the server skips TTS.
+- The legacy `POST /api/voice/listen` endpoint still records with
+  `arecord` when called directly.
+
+---
+
+### Spontaneous blurts
+
+Blurts are short unprompted comments generated by a background idle thread
+(default interval 180 seconds). They only write to their own notification
+queue; generating a blurt never modifies chat history, mood, or memories.
+
+#### `server.Blurt_start(interval=None)`
+
+Starts the idle loop. Returns `True`.
+
+#### `server.Blurt_stop()`
+
+Stops the idle loop.
+
+#### `server.Blurt_set_enabled(active)` / `server.Blurt_toggle()`
+
+Turns spontaneous blurts on or off.
+
+#### `server.Blurt_trigger()`
+
+Requests one immediate blurt in the background.
+
+#### `server.Blurt_poll()`
+
+Returns queued blurts and clears the queue (used by `GET /api/blurts`).
+
+---
+
+### Camera
+
+Camera captures stay in memory as base64 JPEG by default. Only an explicit save
+writes to `Code/captures/`; each save cleans up files older than the maximum
+age and beyond the maximum file count.
+
+#### `server.Camera_snapshot()`
+
+Returns `{"ok": True, "mime": "image/jpeg", "image": "data:image/jpeg;base64,..."}`
+without touching the disk.
+
+#### `server.Camera_capture()`
+
+Returns the raw base64 JPEG string.
+
+#### `server.Camera_save(image=None, max_age_days=None, max_files=None)`
+
+Saves either the provided base64/data-URL image or a fresh capture to disk and
+runs cleanup. Returns a dictionary with the saved path, filename, byte count,
+and number of removed files.
+
+#### `server.Camera_cleanup(max_age_days=None, max_files=None)`
+
+Removes old or excess saved captures and returns the removed paths.
+
+#### `server.Camera_stop()`
+
+Releases the `picamera2` device if it was opened.
+
+Supports `picamera2` (Raspberry Pi camera) and OpenCV (USB cameras). Set
+`KNOX_CAMERA_BACKEND` to force one, or leave it unset to try `picamera2`
+first and fall back to OpenCV.
 
 ---
 
@@ -405,6 +526,16 @@ Calls `stop()` on every started module.
 #### `server.Modules_list()`
 
 Returns status dictionaries for all discovered modules.
+
+#### `server.Module_start(module, app=None)`
+
+Explicitly sets up and starts one module. `module` may be a `KnoxModule`
+instance, class, or file stem in `Code/knox/modules/`. Useful with explicit
+module mode (`KNOX_EXPLICIT_MODULES=1` and `KNOX_MODULES=name1,name2`).
+
+#### `server.Module_stop(module)`
+
+Explicitly stops one module and returns its status dictionary.
 
 ---
 
@@ -430,13 +561,22 @@ Closes the web server.
 web_server = server.Server_start()
 server.Ollama_start()
 server.Modules_start()
+server.Blurt_start()
 try:
     server.Server_serve(web_server)
 except KeyboardInterrupt:
     print("\nShutting down.")
+finally:
+    server.Blurt_stop()
     server.Modules_stop()
+    server.Camera_stop()
     server.Server_stop(web_server)
+    server.Ollama_stop()   # unload models (keep_alive=0)
 ```
+
+With `KNOX_EXPLICIT_MODULES=1`, `main.py` imports only the module stems in
+`KNOX_MODULES` and uses `Module_start()` / `Module_stop()` for each one
+instead of auto-discovery.
 
 `Code/main.py` uses only these Arduino-style `server.py` functions.
 
@@ -464,6 +604,15 @@ Set environment variables before starting Knox:
 | `KNOX_WHISPER_DEVICE` | `cpu` | Whisper device |
 | `KNOX_WHISPER_COMPUTE_TYPE` | `int8` | Whisper speed/memory mode |
 | `KNOX_RECORD_DEVICE` | system default | `arecord` microphone device |
+| `KNOX_BLURT_INTERVAL` | `180` | Seconds between spontaneous blurts |
+| `KNOX_BLURT_ENABLED` | `1` | Start with blurts on/off |
+| `KNOX_CAMERA_INDEX` | `0` | OpenCV camera index |
+| `KNOX_CAMERA_BACKEND` | auto | `picamera2` or `opencv` |
+| `KNOX_CAMERA_MAX_AGE_DAYS` | `7` | Max age of saved captures |
+| `KNOX_CAMERA_MAX_FILES` | `50` | Max number of saved captures |
+| `KNOX_CAMERA_JPEG_QUALITY` | `85` | JPEG quality (1-100) |
+| `KNOX_EXPLICIT_MODULES` | `0` | Use explicit module imports |
+| `KNOX_MODULES` | empty | Comma-separated explicit module stems |
 
 Example:
 
@@ -517,6 +666,16 @@ Available templates:
 Modules can call `self.app.get_reply(text)` or
 `self.app.stream_chat_response(text)` to talk to Knox.
 
+Explicit mode imports only the listed files:
+
+```bash
+KNOX_EXPLICIT_MODULES=1 KNOX_MODULES=my_module,camera \
+  .venv/bin/python Code/main.py
+```
+
+`main.py` calls `Module_start()` for each imported module and `Module_stop()`
+during shutdown.
+
 ---
 
 ## Examples
@@ -565,6 +724,15 @@ For a faster/smaller model use:
 ```bash
 KNOX_WHISPER_MODEL=tiny.en .venv/bin/python Code/examples/stt_example.py
 ```
+
+**Camera capture failed:**
+Install either `picamera2` (Raspberry Pi camera) or `opencv-python` (USB
+camera). Snapshots remain in memory until you explicitly save them.
+
+**Browser microphone is not supported:**
+Use a modern browser with `MediaRecorder` and grant microphone permission.
+Install `ffmpeg` if your browser records WebM/Opus audio. **Esc** or **CANCEL**
+aborts an active recording.
 
 **Ollama connection error**  
 Make sure Ollama is running and the model is pulled:

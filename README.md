@@ -1,4 +1,4 @@
-# Aibot-pi — Knox v1.0.5
+# Aibot-pi — Knox v1.2.5
 
 Knox is a local AI workshop companion built from scratch for a Raspberry Pi 5.
 It chats through a browser-based sci-fi interface, keeps categorized memories
@@ -9,12 +9,14 @@ Everything runs on your own hardware through Ollama, faster-whisper, and Piper.
 
 - **Local chat** with Ollama, streaming replies as they are generated
 - **Sci-fi web interface** with mood indicator, voice controls, and memory viewer
-- **Automatic memories** in five categories with a rolling 10-entry short-term store
-- **Persistent mood** from `-5` (mad) to `+5` (happy) that shapes Knox's tone
-- **Voice input** with Whisper speech-to-text and a microphone button
-- **Voice output** with Piper text-to-speech and a VOICE toggle
+- **Automatic memories** across 20 categories with a rolling 10-entry short-term store, a 200-entry safety cap, consistent third-person normalization, and fuzzy/synonym-aware recall
+- **Persistent mood** from `-5` (mad) to `+5` (happy) that shapes Knox's tone, with a background decision-model fallback when keyword sentiment finds nothing
+- **Voice input** with browser `MediaRecorder`, browser VAD auto-stop, a live level meter, Cancel/Esc cancellation, and Whisper speech-to-text with Silero VAD and hallucination filtering
+- **Voice output** with Piper text-to-speech, markdown/mood-tag cleanup, VOICE toggle, and barge-in interruption
+- **Spontaneous blurts** from an idle background loop with a `BLURT` toggle and immediate double-click trigger
+- **RAM-only camera** with live preview, snapshots, explicit disk saves, and age/count auto-cleanup
 - **Editable system prompt** stored in a plain text file
-- **Plug-in modules** that are discovered and started automatically
+- **Plug-in modules** with automatic discovery or an optional explicit import/lifecycle mode
 - **Arduino-style Python library** in `Code/server.py` with full reference docs
 
 ## Requirements
@@ -29,13 +31,15 @@ ollama pull qwen2.5:0.5b
 
 - A Piper voice model at `voices/glados/glados_piper_medium.onnx`
   (or set `KNOX_VOICE` to another `.onnx` file)
-- ALSA tools for the microphone and speakers
+- Audio playback via `pw-play` (PipeWire, recommended for Bluetooth speakers), `paplay` (PulseAudio), or `aplay` (`alsa-utils`), plus `ffmpeg` for browser WebM/Opus recordings
+- Browser microphone support (`MediaRecorder`) with microphone permission granted
+- For the camera: `picamera2` (Raspberry Pi camera) or `opencv-python` (USB camera)
 
 ## Install
 
 ```bash
 sudo apt update
-sudo apt install -y git python3-venv python3-pip alsa-utils
+sudo apt install -y git python3-venv python3-pip alsa-utils ffmpeg
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -78,6 +82,15 @@ Set environment variables before starting Knox:
 | `KNOX_WHISPER_DEVICE` | `cpu` | Whisper device |
 | `KNOX_WHISPER_COMPUTE_TYPE` | `int8` | Whisper speed/memory mode |
 | `KNOX_RECORD_DEVICE` | system default | Optional `arecord` microphone device |
+| `KNOX_BLURT_INTERVAL` | `180` | Seconds between spontaneous blurts |
+| `KNOX_BLURT_ENABLED` | `1` | Start with spontaneous blurts on/off |
+| `KNOX_CAMERA_INDEX` | `0` | OpenCV camera device index |
+| `KNOX_CAMERA_BACKEND` | auto | `picamera2` or `opencv` (auto tries picamera2 first) |
+| `KNOX_CAMERA_MAX_AGE_DAYS` | `7` | Delete saved captures older than this |
+| `KNOX_CAMERA_MAX_FILES` | `50` | Maximum saved captures kept |
+| `KNOX_CAMERA_JPEG_QUALITY` | `85` | JPEG capture quality (1-100) |
+| `KNOX_EXPLICIT_MODULES` | `0` | Use explicit module imports instead of auto-discovery |
+| `KNOX_MODULES` | empty | Comma-separated module file stems for explicit mode |
 
 Legacy `AIBOT_MODEL`, `AIBOT_HOST`, and `AIBOT_PORT` variables are still
 accepted.
@@ -96,42 +109,66 @@ KNOX_HOST=0.0.0.0 KNOX_WHISPER_MODEL=tiny.en .venv/bin/python Code/main.py
   auto-classification or a category override), or delete entries.
 - **SYSTEM PROMPT** edits `Code/prompts/system_prompt.txt`; saving starts a new
   session.
-- **MIC** records from the microphone, transcribes with Whisper, and sends the
-  text.
-- **VOICE: ON/OFF** turns spoken replies on or off.
+- **MIC** records with the browser's `MediaRecorder`, shows a live level meter
+  and timer, uploads to `POST /api/voice/transcribe`, and sends the transcription.
+  **VAD: ON/OFF** toggles browser voice activity detection, which uses an adaptive
+  noise floor, auto-stops after about 1.1 seconds of silence once you speak, and
+  cancels if no speech is detected within 8 seconds. **CANCEL** or **Esc** aborts
+  a recording.
+- **VOICE: ON/OFF** turns spoken replies on or off. Sending a new message or
+  starting the mic interrupts current/queued Piper speech (barge-in), and TTS
+  is skipped while the microphone is recording.
+- **BLURT: ON/OFF** toggles spontaneous blurts; double-click it for an immediate
+  blurt. Blurts appear as dismissible notifications and never change chat
+  history, mood, or memories.
+- **CAMERA** opens a RAM-only live preview with snapshot and explicit save.
 - **MOOD** shows the current mood score and label.
 
 ## Memories
 
-Knox stores long-term memories in `Code/memories.json` across five categories:
-`short_term`, `personal`, `preferences`, `routine`, and `general`.
+Knox stores long-term memories in `Code/memories.json` across 20 categories:
+`short_term`, `personal`, `preferences`, `routine`, `projects`, `work`,
+`education`, `family`, `relationships`, `pets`, `health`, `location`, `hobbies`,
+`goals`, `skills`, `technology`, `devices`, `possessions`, `important_dates`, and
+`general`.
 
-Clear facts (explicit `remember that ...` requests, personal details,
-preferences, routines, tasks, and greetings) are saved immediately with keyword
-classification. Ambiguous messages are reviewed by the decision model. Legacy
+Memories are normalized to a consistent third-person assistant perspective
+(for example `I like tea` becomes `User likes tea`). Clear facts are classified
+with weighted keyword evidence; when evidence is unclear the decision model is
+asked, and if that fails the memory falls back to `general`. Legacy
 `[REMEMBER: ...]` tags are also supported.
 
 Short-term memory keeps a rolling maximum of **10** entries; adding an 11th
-removes the oldest short-term memory. Before each chat request, memories whose
-keywords overlap the current or recent messages are injected into the prompt
-with their category (up to 6 memories).
+removes the oldest short-term memory. The whole store is capped at **200**
+entries. Before each chat request, memories are recalled using exact keywords,
+synonyms, and fuzzy typo matching, then injected with their category (up to 6
+memories).
 
 ## Mood
 
 Knox has a persistent mood from `-5` (mad at the user) to `+5` (happy), stored
 in `Code/mood.json`. A fast sentiment check updates the mood by `-2` to `+2`
-on each user message, clamps it to `-5..+5`, and saves it. The current mood is
+on each user message, clamps it to `-5..+5`, and saves it. When keyword
+sentiment finds nothing, the local decision model checks the message in the
+background while the UI keeps polling for the updated mood. The current mood is
 shown in the interface and included in the next chat request so Knox's tone
 follows it. Starting a new session keeps the mood. You can also set or nudge it
 manually with `POST /api/mood` using `{"mood": 0}` or `{"delta": 1}`.
 
 ## Voice
 
-- **Speech-to-text** uses faster-whisper. Microphone recordings use `arecord`
-  at 16 kHz mono, and non-WAV files are converted with `ffmpeg` when it is
-  installed. The first run downloads the Whisper model.
-- **Text-to-speech** uses Piper with the configured voice file and plays audio
-  through `aplay` or `paplay`.
+- **Speech-to-text** uses faster-whisper with `vad_filter=True` (Silero VAD)
+  and `condition_on_previous_text=False`. The browser records with
+  `MediaRecorder`, runs its own adaptive VAD (toggle with **VAD: ON/OFF**),
+  shows a live level meter, and uploads to `POST /api/voice/transcribe`.
+  Non-WAV audio is converted with `ffmpeg` when available. Silent clips and
+  common Whisper hallucinations are filtered out. The first run downloads the
+  Whisper model.
+- **Text-to-speech** uses Piper with the configured voice file, strips mood tags
+  and markdown before synthesis, and plays audio through `pw-play` (PipeWire
+  default sink, including connected Bluetooth speakers), `paplay`, or
+  `aplay`. `POST /api/voice/stop` (or `Piper_stop()`) interrupts current and
+  queued speech, and TTS is skipped while a microphone recording is active.
 
 From the web interface, use **MIC** and **VOICE**. From Python:
 
@@ -148,6 +185,25 @@ text = server.Whisper_transcribe(path)
 
 heard, reply = server.listen_and_reply("question.wav")
 ```
+
+## Spontaneous blurts
+
+A background idle loop waits about `KNOX_BLURT_INTERVAL` seconds (180 by
+default) and asks the local model for one short unprompted thought. Blurts are
+queued for `GET /api/blurts` and shown as non-intrusive notifications without
+writing chat history, mood, or memories. Toggle them with `BLURT: ON/OFF`
+(`POST /api/blurt` with `{"action": "toggle"}`), or double-click for an
+immediate blurt (`{"action": "trigger"}`).
+
+## Camera
+
+`Code/knox/camera.py` captures JPEG frames into memory as base64 by default;
+nothing touches the disk. The browser preview polls `GET /api/camera/snapshot`
+for live frames and can freeze a snapshot. Only an explicit
+`POST /api/camera/save` or `Camera_save()` writes a file to `Code/captures/`,
+then removes files older than `KNOX_CAMERA_MAX_AGE_DAYS` or beyond
+`KNOX_CAMERA_MAX_FILES`. It supports `picamera2` and OpenCV and reports a clear
+error when neither camera driver is available.
 
 ## Using Knox as a library
 
@@ -175,7 +231,11 @@ function, setting, and example.
 ## Modules
 
 Modules are small, focused plug-in files in `Code/knox/modules/` that are
-discovered and started automatically. Starter templates are included:
+discovered and started automatically by default. For explicit control, set
+`KNOX_EXPLICIT_MODULES=1` and list module file stems in `KNOX_MODULES` (for
+example `KNOX_MODULES=piper_tts,camera`). Explicit mode imports only those
+modules and starts/stops each through `Module_start()` / `Module_stop()`.
+Starter templates are included:
 
 - `_template.py` — generic module
 - `_template_piper_tts.py` — Piper text-to-speech module
@@ -204,10 +264,12 @@ Code/
     config.py          environment settings, paths, and constants
     backend.py         high-level backend logic
     ollama.py          Ollama chat, streaming, and decision model
-    memory.py          categorized memory storage and search
+    memory.py          categorized memory storage and fuzzy/synonym search
     mood.py            persistent mood and sentiment updates
-    tts.py             Piper text-to-speech
-    stt.py             Whisper speech-to-text
+    tts.py             Piper text-to-speech, cleanup, and barge-in
+    stt.py             Whisper speech-to-text and filtering
+    blurt.py           spontaneous background blurts
+    camera.py          RAM-only camera capture and explicit saves
     html_server.py     web routes and static file server
     modules/           auto-discovered plug-in modules and templates
   static/              sci-fi HTML/CSS/JS interface
@@ -215,6 +277,7 @@ Code/
   prompts/system_prompt.txt
   memories.json
   mood.json
+  captures/            explicitly saved camera snapshots (ignored by git)
 DOCUMENTATION.md       full library reference
 voices/                local Piper voice models (not committed)
 ```
@@ -226,27 +289,37 @@ voices/                local Piper voice models (not committed)
 | `GET` | `/api/state` | Model names, prompt, history, mood, pending updates |
 | `GET` | `/api/mood` | Current mood and label |
 | `GET` | `/api/memories` | Saved memories and category list |
+| `GET` | `/api/blurts` | Poll/clear queued spontaneous blurts and enabled state |
+| `GET` | `/api/camera/snapshot` | One RAM-only base64 JPEG frame |
 | `POST` | `/api/chat` | Stream a chat reply as newline-separated JSON |
 | `POST` | `/api/mood` | Set mood or adjust by `delta` |
 | `POST` | `/api/reset` | Clear conversation history |
 | `POST` | `/api/prompt` | Save a new system prompt |
 | `POST` | `/api/memories` | Add a memory |
 | `POST` | `/api/memories/delete` | Delete a memory |
-| `POST` | `/api/voice/listen` | Record and transcribe with Whisper |
+| `POST` | `/api/blurt` | Toggle blurts or trigger one immediately |
+| `POST` | `/api/camera/snapshot` | Same as GET snapshot |
+| `POST` | `/api/camera/save` | Explicitly save a capture with auto-cleanup |
+| `POST` | `/api/voice/listen` | Legacy server-side `arecord` + Whisper |
+| `POST` | `/api/voice/transcribe` | Transcribe uploaded browser audio |
+| `POST` | `/api/voice/recording` | Report browser mic recording state (skips TTS) |
 | `POST` | `/api/voice/speak` | Speak text aloud with Piper |
+| `POST` | `/api/voice/stop` | Barge-in: stop current/queued speech |
 
 ## Examples
 
 ```bash
 sudo apt update
-sudo apt install -y git python3-venv python3-pip alsa-utils
+sudo apt install -y git python3-venv python3-pip alsa-utils ffmpeg
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install piper-tts faster-whisper
 ```
 
-STT uses `arecord` (recording) and TTS uses `aplay`, both from `alsa-utils`.
+STT uses the browser's `MediaRecorder` (or legacy `arecord` from `alsa-utils`),
+and TTS uses `aplay` from `alsa-utils`. Install `ffmpeg` if your browser records
+WebM/Opus audio.
 The default Piper voice is `voices/glados/glados_piper_medium.onnx`; change it
 with the `KNOX_VOICE` environment variable.
 

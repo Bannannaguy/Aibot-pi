@@ -128,6 +128,56 @@ def adjust_mood(delta):
     return value
 
 
+# Prompt for the local decision model when the fast keyword check finds no
+# clear sentiment. The model runs in a background thread (see backend.py) so a
+# neutral chat turn is never delayed waiting for a classification.
+SENTIMENT_SYSTEM_PROMPT = (
+    "You decide how the user's latest message should change Knox's mood.\n"
+    "Return JSON only: {\"delta\": -2, -1, 0, 1, or 2}.\n"
+    "Positive values are for praise, thanks, affection, jokes, or friendly "
+    "messages. Negative values are for insults, anger, hostility, or rudeness. "
+    "0 is for neutral questions, statements, or small talk.\n"
+    "Use at most +2 or -2 for a single message. When unsure, return 0."
+)
+
+
+def decide_mood_delta(text):
+    """Return a mood delta from -2..+2, using the decision model as a fallback.
+
+    The keyword rules run first so obvious messages are instant. Only when they
+    find nothing does this ask the local decision model for a sentiment score.
+    """
+    text = str(text or "").strip()
+    if not text:
+        return 0
+    fast = heuristic_mood_delta(text)
+    if fast:
+        return fast
+    # Import here to avoid a circular import (memory imports mood and ollama).
+    from . import ollama
+
+    data = ollama.ask_json_model(
+        SENTIMENT_SYSTEM_PROMPT,
+        f"Latest user message:\n{text[:1000]}",
+    )
+    if not data:
+        return 0
+    raw = data.get("delta", data.get("mood_delta", data.get("sentiment", 0)))
+    if isinstance(raw, str):
+        # Models sometimes answer with words instead of numbers.
+        words = {"positive": 1, "negative": -1, "neutral": 0}
+        raw = words.get(raw.strip().casefold(), raw)
+    try:
+        delta = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return 0
+    return max(-2, min(2, delta))
+
+
+# Friendly alias for callers that think of this as sentiment analysis.
+analyze_sentiment = decide_mood_delta
+
+
 def heuristic_mood_delta(text):
     """Fast, reliable sentiment guard for obvious insults and praise.
 

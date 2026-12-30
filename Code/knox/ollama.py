@@ -84,7 +84,11 @@ def ask_json_model(system_prompt, user_prompt):
                 {"role": "user", "content": user_prompt},
             ],
             format="json",
+            # Keep the model resident while Knox is running.
             keep_alive=config.KEEP_ALIVE,
+            # Reasoning-capable models can expose a hidden thinking stream;
+            # decision calls only need the short JSON answer, so disable it.
+            think=False,
             options=config.DECISION_OPTIONS,
         )
     except Exception as exc:

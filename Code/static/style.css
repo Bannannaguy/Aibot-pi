@@ -629,6 +629,131 @@ html, body {
 .memory-item .icon-btn { width: 26px; height: 26px; font-size: 1rem; flex: none; }
 .memory-empty { margin: 0; color: var(--dim); font-size: 0.76rem; padding: 4px 2px; }
 
+/* ---------- Browser mic recording bar ---------- */
+.rec-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background: rgba(60, 20, 20, 0.65);
+  border: 1px solid rgba(255, 93, 122, 0.55);
+  color: #ffd0d8;
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 9px var(--danger);
+  animation: blink 0.8s ease-in-out infinite;
+}
+.level-meter {
+  width: 92px;
+  height: 8px;
+  border: 1px solid rgba(255, 93, 122, 0.55);
+  background: rgba(3, 12, 22, 0.8);
+  overflow: hidden;
+}
+.level-fill {
+  width: 2%;
+  height: 100%;
+  background: linear-gradient(90deg, var(--teal), var(--amber), var(--danger));
+  transition: width 0.06s linear;
+}
+.rec-label.speech {
+  color: var(--teal);
+  text-shadow: 0 0 8px rgba(44, 245, 195, 0.7);
+}
+.rec-bar .btn { padding: 5px 9px; font-size: 0.64rem; }
+
+/* ---------- Spontaneous blurt feed ---------- */
+.blurt-feed {
+  position: fixed;
+  right: 18px;
+  bottom: 78px;
+  z-index: 6;
+  width: min(360px, calc(100vw - 36px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+.blurt-toast {
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 12px;
+  background: linear-gradient(135deg, rgba(40, 18, 60, 0.94), rgba(8, 22, 40, 0.96));
+  border: 1px solid rgba(255, 79, 216, 0.55);
+  box-shadow: 0 0 18px rgba(255, 79, 216, 0.22);
+  color: var(--text);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  animation: rise 0.22s ease-out;
+}
+.blurt-label {
+  font-size: 0.58rem;
+  letter-spacing: 0.16em;
+  color: var(--magenta);
+}
+.blurt-text { white-space: pre-wrap; }
+
+/* ---------- Camera modal ---------- */
+.camera-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  max-height: 52vh;
+  background: rgba(2, 8, 16, 0.9);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.camera-stage img {
+  display: none;
+  max-width: 100%;
+  max-height: 52vh;
+  object-fit: contain;
+}
+.camera-stage img.has-image { display: block; }
+.camera-placeholder {
+  position: absolute;
+  color: var(--dim);
+  font-size: 0.74rem;
+  letter-spacing: 0.15em;
+}
+.camera-status { margin: 0; color: var(--teal); font-size: 0.74rem; }
+.camera-status.error { color: var(--danger); }
+.camera-modal .modal-actions { flex-wrap: wrap; }
+
+/* Extra memory category colors */
+.memory-cat.cat-projects { color: #8fd0ff; border-color: rgba(143, 208, 255, 0.55); }
+.memory-cat.cat-work { color: #ffd27a; border-color: rgba(255, 210, 122, 0.55); }
+.memory-cat.cat-education { color: #9be7ff; border-color: rgba(155, 231, 255, 0.55); }
+.memory-cat.cat-family { color: #ff9fb2; border-color: rgba(255, 159, 178, 0.55); }
+.memory-cat.cat-relationships { color: #ff8fd8; border-color: rgba(255, 143, 216, 0.55); }
+.memory-cat.cat-pets { color: #ffbe77; border-color: rgba(255, 190, 119, 0.55); }
+.memory-cat.cat-health { color: #7bf0c4; border-color: rgba(123, 240, 196, 0.55); }
+.memory-cat.cat-location { color: #7fe6ff; border-color: rgba(127, 230, 255, 0.55); }
+.memory-cat.cat-hobbies { color: #d7b3ff; border-color: rgba(215, 179, 255, 0.55); }
+.memory-cat.cat-goals { color: #ffe08a; border-color: rgba(255, 224, 138, 0.55); }
+.memory-cat.cat-skills { color: #8af7d1; border-color: rgba(138, 247, 209, 0.55); }
+.memory-cat.cat-technology { color: #8fb6ff; border-color: rgba(143, 182, 255, 0.55); }
+.memory-cat.cat-devices { color: #a8f1ff; border-color: rgba(168, 241, 255, 0.55); }
+.memory-cat.cat-possessions { color: #ffd9a1; border-color: rgba(255, 217, 161, 0.55); }
+.memory-cat.cat-important_dates { color: #ff9d9d; border-color: rgba(255, 157, 157, 0.55); }
+.memory-filters {
+  max-height: 132px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
 /* ---------- Mobile ---------- */
 @media (max-width: 720px) {
   .hud { padding: 10px; gap: 8px; }
@@ -639,6 +764,9 @@ html, body {
   .messages { padding: 14px 12px 10px; }
   .msg { max-width: 94%; }
   .session-banner { padding: 8px 12px; font-size: 0.6rem; }
+  .input-bar { flex-wrap: wrap; }
+  .input-wrap { min-width: 200px; }
+  .rec-bar { flex: 1 1 100%; justify-content: space-between; padding: 6px 10px; }
   .input-bar .btn.primary { padding: 0 12px; }
   .input-bar .btn .btn-label-extra { display: none; }
 }
