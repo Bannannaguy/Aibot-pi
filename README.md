@@ -7,7 +7,8 @@ Everything runs on your own hardware through Ollama, faster-whisper, and Piper.
 
 ## Features
 
-- **Local chat** with Ollama, streaming replies as they are generated
+- **Local chat** with Ollama, streaming replies as they are generated with
+  model thinking disabled where supported
 - **Sci-fi web interface** with mood indicator, voice controls, and memory viewer
 - **Automatic memories** across 20 categories with a rolling 10-entry short-term store, a 200-entry safety cap, consistent third-person normalization, and fuzzy/synonym-aware recall
 - **Persistent mood** from `-5` (mad) to `+5` (happy) that shapes Knox's tone, with a background decision-model fallback when keyword sentiment finds nothing
@@ -165,7 +166,8 @@ manually with `POST /api/mood` using `{"mood": 0}` or `{"delta": 1}`.
   common Whisper hallucinations are filtered out. The first run downloads the
   Whisper model.
 - **Text-to-speech** uses Piper with the configured voice file, strips mood tags
-  and markdown before synthesis, and plays audio through `pw-play` (PipeWire
+  and markdown before synthesis, starts speaking complete sentences while the
+  chat response is still streaming, and plays audio through `pw-play` (PipeWire
   default sink, including connected Bluetooth speakers), `paplay`, or
   `aplay`. `POST /api/voice/stop` (or `Piper_stop()`) interrupts current and
   queued speech, and TTS is skipped while a microphone recording is active.

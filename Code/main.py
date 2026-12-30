@@ -109,8 +109,6 @@ feed_text = send_text
 def chat_loop():
     """Simple loop: start Ollama, take text or speech, send it, reply."""
     server.Ollama_start()
-    server.Whisper_start()
-    server.Piper_start()
     try:
         while True:
             try:
@@ -151,9 +149,8 @@ def main():
         # Start the background spontaneous-blurt idle loop.
         server.Blurt_start()
 
-        # Load speech-to-text (Whisper) and text-to-speech (Piper).
-        server.Whisper_start()
-        server.Piper_start()
+        # Whisper and Piper stay lazy-loaded: this keeps web startup fast and
+        # avoids loading two large voice models when the user only wants chat.
 
         # Keep handling web requests until the user presses Ctrl+C.
         server.Server_serve(web_server)

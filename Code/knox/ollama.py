@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import time
 
 import httpx
@@ -24,6 +25,11 @@ client = ollama.Client(
     host=config.OLLAMA_HOST,
     timeout=httpx.Timeout(300.0, connect=5.0),
 )
+
+# Mood, memory, and category checks all use the same small decision model.
+# Serialize those background calls so one Pi does not load/run overlapping
+# JSON jobs and unnecessarily delay the main chat model.
+_decision_lock = threading.Lock()
 
 
 def parse_json_object(content):
@@ -66,6 +72,7 @@ def stream_chat(messages):
         model=config.MODEL,
         messages=messages,
         stream=True,
+        think=False,
         keep_alive=config.KEEP_ALIVE,
         options=config.MODEL_OPTIONS,
     ):
@@ -77,20 +84,21 @@ def stream_chat(messages):
 def ask_json_model(system_prompt, user_prompt):
     """Ask the decision model for a JSON response, returning None on failure."""
     try:
-        response = client.chat(
-            model=config.DECISION_MODEL,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            format="json",
-            # Keep the model resident while Knox is running.
-            keep_alive=config.KEEP_ALIVE,
-            # Reasoning-capable models can expose a hidden thinking stream;
-            # decision calls only need the short JSON answer, so disable it.
-            think=False,
-            options=config.DECISION_OPTIONS,
-        )
+        with _decision_lock:
+            response = client.chat(
+                model=config.DECISION_MODEL,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                format="json",
+                # Keep the model resident while Knox is running.
+                keep_alive=config.KEEP_ALIVE,
+                # Reasoning-capable models can expose a hidden thinking stream;
+                # decision calls only need the short JSON answer, so disable it.
+                think=False,
+                options=config.DECISION_OPTIONS,
+            )
     except Exception as exc:
         print(f"Warning: memory decision model failed: {exc}")
         return None
