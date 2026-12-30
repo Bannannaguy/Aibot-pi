@@ -113,7 +113,6 @@
   let vadSpeechMs = 0;
   let vadSilenceMs = 0;
   let vadNoiseFloor = 0.012;
-  let vadLastFrame = 0;
   const VAD_SPEECH_START_MS = 120;
   const VAD_SILENCE_STOP_MS = 1100;
   const VAD_MAX_WAIT_MS = 8000;
@@ -327,7 +326,6 @@
     vadSpeechMs = 0;
     vadSilenceMs = 0;
     vadNoiseFloor = 0.012;
-    vadLastFrame = 0;
     vadStartPerf = 0;
     recLabel.textContent = "REC";
     recLabel.classList.remove("speech");
@@ -451,7 +449,6 @@
     vadSpeechMs = 0;
     vadSilenceMs = 0;
     vadNoiseFloor = 0.012;
-    vadLastFrame = 0;
     vadStartPerf = performance.now();
     recordChunks = [];
     recordStartTime = Date.now();

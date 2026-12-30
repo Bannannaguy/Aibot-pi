@@ -345,7 +345,7 @@ server.Piper_save("Saved audio", "output.wav")
 
 #### `server.Piper_play(path)`
 
-Plays an existing WAV file with `aplay` or `paplay`.
+Plays an existing WAV file, preferring `pw-play` (PipeWire), then `paplay`, then `aplay`.
 
 ```python
 server.Piper_play("output.wav")
@@ -593,7 +593,7 @@ Set environment variables before starting Knox:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `KNOX_MODEL` | `qwen2.5:3b` | Main Ollama chat model |
+| `KNOX_MODEL` | `gemma4:e2b` | Main Ollama chat model |
 | `KNOX_DECISION_MODEL` | `qwen2.5:0.5b` | Small model for ambiguous memories |
 | `KNOX_HOST` | `127.0.0.1` | Web server address (`0.0.0.0` for LAN) |
 | `KNOX_PORT` | `8765` | Web server port |
@@ -739,6 +739,6 @@ Make sure Ollama is running and the model is pulled:
 
 ```bash
 ollama serve
-ollama pull qwen2.5:3b
+ollama pull gemma4:e2b
 ollama pull qwen2.5:0.5b
 ```

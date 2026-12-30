@@ -58,7 +58,7 @@ def _parse_keep_alive(value):
 # os.environ.get(name, fallback) reads an optional environment variable.
 # The old AIBOT_* names are still accepted so existing launch scripts keep
 # working after the rename to KNOX_*.
-MODEL = os.environ.get("KNOX_MODEL", os.environ.get("AIBOT_MODEL", "qwen2.5:3b"))
+MODEL = os.environ.get("KNOX_MODEL", os.environ.get("AIBOT_MODEL", "gemma4:e2b"))
 DECISION_MODEL = os.environ.get("KNOX_DECISION_MODEL", "qwen2.5:0.5b")
 HOST = os.environ.get("KNOX_HOST", os.environ.get("AIBOT_HOST", "127.0.0.1"))
 PORT = int(os.environ.get("KNOX_PORT", os.environ.get("AIBOT_PORT", "8765")))

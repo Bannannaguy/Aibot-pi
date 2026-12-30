@@ -25,7 +25,7 @@ Everything runs on your own hardware through Ollama, faster-whisper, and Piper.
 - [Ollama](https://ollama.com/) with the chat and decision models pulled:
 
 ```bash
-ollama pull qwen2.5:3b
+ollama pull gemma4:e2b
 ollama pull qwen2.5:0.5b
 ```
 
@@ -71,7 +71,7 @@ Set environment variables before starting Knox:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `KNOX_MODEL` | `qwen2.5:3b` | Ollama chat model |
+| `KNOX_MODEL` | `gemma4:e2b` | Ollama chat model |
 | `KNOX_DECISION_MODEL` | `qwen2.5:0.5b` | Model used to classify ambiguous memories |
 | `KNOX_HOST` | `127.0.0.1` | Web server address (`0.0.0.0` for LAN access) |
 | `KNOX_PORT` | `8765` | Web server port |
@@ -318,8 +318,9 @@ python -m pip install piper-tts faster-whisper
 ```
 
 STT uses the browser's `MediaRecorder` (or legacy `arecord` from `alsa-utils`),
-and TTS uses `aplay` from `alsa-utils`. Install `ffmpeg` if your browser records
-WebM/Opus audio.
+and TTS prefers `pw-play` (PipeWire, including Bluetooth speakers), then
+`paplay`, then `aplay`. Install `ffmpeg` if your browser records WebM/Opus
+audio.
 The default Piper voice is `voices/glados/glados_piper_medium.onnx`; change it
 with the `KNOX_VOICE` environment variable.
 
