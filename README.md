@@ -82,7 +82,7 @@ Set environment variables before starting Knox:
 | `KNOX_WHISPER_MODEL` | `base` | faster-whisper model size or name |
 | `KNOX_WHISPER_DEVICE` | `cpu` | Whisper device |
 | `KNOX_WHISPER_COMPUTE_TYPE` | `int8` | Whisper speed/memory mode |
-| `KNOX_RECORD_DEVICE` | system default | Optional `arecord` microphone device |
+| `KNOX_RECORD_DEVICE` | `plughw:CARD=Audio,DEV=0` | AB13X USB microphone device |
 | `KNOX_BLURT_INTERVAL` | `180` | Seconds between spontaneous blurts |
 | `KNOX_BLURT_ENABLED` | `1` | Start with spontaneous blurts on/off |
 | `KNOX_CAMERA_INDEX` | `0` | OpenCV camera device index |

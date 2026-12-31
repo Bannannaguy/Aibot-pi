@@ -5,9 +5,9 @@ then asks the local model for one short unprompted thought. Blurts are queued
 for the browser to poll (GET /api/blurts) and can be toggled or triggered from
 POST /api/blurt.
 
-Non-intrusive by design: generating a blurt never writes chat history, mood,
-or memories. It only reads the current system prompt/history as optional
-context and puts the text in its own queue.
+Non-intrusive by design: generating a blurt does not write mood or memories.
+It reads normal chat history for context, adds the blurt as an assistant
+message, and queues it for the browser.
 """
 
 import datetime
@@ -106,7 +106,7 @@ def _strip_hidden_tags(text):
 
 
 def generate_blurt():
-    """Generate one spontaneous blurt without modifying chat/mood/memories."""
+    """Generate one blurt and record it as an assistant chat message."""
     # Imports are local so importing blurt stays lightweight and avoids cycles.
     from . import backend, ollama
 
@@ -142,7 +142,10 @@ def generate_blurt():
     text = _strip_hidden_tags("".join(parts))
     # Basic markdown cleanup so the blurt displays cleanly and TTS is natural.
     text = text.replace("**", "").replace("__", "").replace("`", "")
-    return _enqueue(text)
+    item = _enqueue(text)
+    if item:
+        backend.record_assistant_message(text)
+    return item
 
 
 def _filter_blurt_chunk(buffer, delta="", flush=False):

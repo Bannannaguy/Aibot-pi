@@ -614,21 +614,8 @@
 
   function showBlurt(text) {
     if (!text) return;
-    const toast = document.createElement("div");
-    toast.className = "blurt-toast";
-    toast.title = "Click to dismiss";
-    const label = document.createElement("span");
-    label.className = "blurt-label";
-    label.textContent = "KNOX // SPONTANEOUS";
-    const body = document.createElement("span");
-    body.className = "blurt-text";
-    body.textContent = text;
-    toast.appendChild(label);
-    toast.appendChild(body);
-    toast.addEventListener("click", () => toast.remove());
-    blurtFeed.appendChild(toast);
-    while (blurtFeed.children.length > 3) blurtFeed.firstElementChild.remove();
-    setTimeout(() => toast.remove(), 20000);
+    addMessage("assistant", text);
+    speakReply(text);
   }
 
   async function pollBlurts() {

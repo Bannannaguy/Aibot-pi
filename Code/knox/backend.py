@@ -173,6 +173,16 @@ def record_turn(user_text, assistant_text):
         _state["history"] = _state["history"][-config.MAX_HISTORY :]
 
 
+def record_assistant_message(assistant_text):
+    """Add an unsolicited Knox message to normal chat history."""
+    text = " ".join(str(assistant_text or "").split()).strip()
+    if not text:
+        return
+    with _lock:
+        _state["history"].append({"role": "assistant", "content": text})
+        _state["history"] = _state["history"][-config.MAX_HISTORY :]
+
+
 def build_messages_with(extra):
     """Build the full message list sent to Ollama.
 

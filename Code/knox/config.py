@@ -37,8 +37,11 @@ WHISPER_DEVICE = os.environ.get("KNOX_WHISPER_DEVICE", "cpu")
 WHISPER_COMPUTE_TYPE = os.environ.get("KNOX_WHISPER_COMPUTE_TYPE", "int8")
 
 # Optional microphone device name for arecord (for example "plughw:1,0").
-# Leave unset to use the system default recording device.
-RECORD_DEVICE = os.environ.get("KNOX_RECORD_DEVICE") or None
+# Default to the detected AB13X USB microphone. KNOX_RECORD_DEVICE can
+# override it when the connected microphone changes.
+RECORD_DEVICE = os.environ.get(
+    "KNOX_RECORD_DEVICE", "plughw:CARD=Audio,DEV=0"
+) or None
 
 # Folder where microphone recordings are saved by default.
 RECORDINGS_DIR = CODE_DIR / "recordings"
@@ -69,7 +72,7 @@ KEEP_ALIVE = _parse_keep_alive(os.environ.get("OLLAMA_KEEP_ALIVE", "-1"))
 
 # Keep the prompt (prefix cache) loaded and cap response length for faster
 # time-to-first-token and quicker TTS-friendly replies.
-MODEL_OPTIONS = {"num_ctx": 4096, "num_predict": 160}
+MODEL_OPTIONS = {"num_ctx": 2048, "num_predict": 160}
 DECISION_OPTIONS = {"temperature": 0, "num_predict": 120, "num_ctx": 1536}
 
 MAX_HISTORY = 30  # messages kept (excluding the system prompt)

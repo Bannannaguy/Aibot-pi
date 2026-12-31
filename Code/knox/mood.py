@@ -186,6 +186,13 @@ def heuristic_mood_delta(text):
     """
     # casefold() is a stronger lowercase conversion that also handles accents.
     lower = str(text).casefold()
+    # Do not turn an explicit negation into praise.
+    if re.search(
+        r"\b(?:not|isn't|isnt|aren't|arent|don't|dont|do not)\s+"
+        r"(?:good|great|nice|cool|awesome|amazing|wonderful|happy|helpful)\b",
+        lower,
+    ) or re.search(r"\b(?:no|not)\s+(?:good|great)\b", lower):
+        return 0
     # Strong insults -> -2.
     if re.search(
         r"\b(you are|you're|ur)\s+(useless|stupid|idiot|dumb|worthless|trash|"
@@ -202,14 +209,15 @@ def heuristic_mood_delta(text):
     # Praise and affection -> +2.
     if re.search(
         r"\b(you are the best|you're the best|great job|good job|well done|"
-        r"love you|awesome|amazing|brilliant|excellent|perfect|thank you so much)\b",
+        r"love you|love it|awesome|amazing|brilliant|excellent|fantastic|"
+        r"wonderful|perfect|delightful|thank you so much)\b",
         lower,
     ):
         return 2
     # Friendly/polite messages -> +1.
     if re.search(
         r"\b(thanks|thank you|helpful|appreciate|please|nice|cool|great|good|"
-        r"funny|smart|good bot)\b",
+        r"happy|glad|pleased|funny|smart|good bot|like you|liked that)\b",
         lower,
     ):
         return 1
