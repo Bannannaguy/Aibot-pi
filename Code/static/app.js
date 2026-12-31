@@ -86,7 +86,6 @@
   let recording = false;
   let micPressed = false;
   let voiceEnabled = localStorage.getItem("knox.voice") !== "0";
-  let speechTextBuffer = "";
   let memoryItems = [];
   let memoryFilter = "all";
   let moodPollTimer = null;
@@ -234,36 +233,12 @@
   }
 
   function stopSpeech() {
-    speechTextBuffer = "";
     // Barge-in: interrupt any current/queued Piper speech.
     fetch("/api/voice/stop", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     }).catch(() => {});
-  }
-
-  function flushSpeechSentences(force = false) {
-    if (!voiceEnabled || recording) {
-      speechTextBuffer = "";
-      return;
-    }
-
-    while (!force) {
-      const match = speechTextBuffer.match(/^(.*?[.!?])(?:\s+|$)/s);
-      if (!match) break;
-      speechTextBuffer = speechTextBuffer.slice(match[0].length);
-      speakReply(match[1].trim());
-    }
-    if (force && speechTextBuffer.trim()) {
-      speakReply(speechTextBuffer.trim());
-      speechTextBuffer = "";
-    }
-  }
-
-  function queueSpeechChunk(text) {
-    speechTextBuffer += text;
-    flushSpeechSentences(false);
   }
 
   function speakReply(text) {
@@ -939,7 +914,6 @@
           } else if (event.delta) {
             full += event.delta;
             reply.setContent(full, true);
-            queueSpeechChunk(event.delta);
           }
         }
       }
@@ -950,7 +924,7 @@
         reply.setContent("[empty response from model]");
       } else if (!failed) {
         reply.setContent(full, false);
-        flushSpeechSentences(true);
+        speakReply(full);
       }
     } catch (err) {
       failed = true;

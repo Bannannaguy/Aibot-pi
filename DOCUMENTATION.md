@@ -593,7 +593,7 @@ Set environment variables before starting Knox:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `KNOX_MODEL` | `gemma4:e2b` | Main Ollama chat model |
+| `KNOX_MODEL` | `llama3.2:3b` | Main Ollama chat model |
 | `KNOX_DECISION_MODEL` | `qwen2.5:0.5b` | Small model for ambiguous memories |
 | `KNOX_HOST` | `127.0.0.1` | Web server address (`0.0.0.0` for LAN) |
 | `KNOX_PORT` | `8765` | Web server port |
@@ -739,6 +739,6 @@ Make sure Ollama is running and the model is pulled:
 
 ```bash
 ollama serve
-ollama pull gemma4:e2b
+ollama pull llama3.2:3b
 ollama pull qwen2.5:0.5b
 ```

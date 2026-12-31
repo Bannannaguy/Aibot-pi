@@ -26,7 +26,7 @@ Everything runs on your own hardware through Ollama, faster-whisper, and Piper.
 - [Ollama](https://ollama.com/) with the chat and decision models pulled:
 
 ```bash
-ollama pull gemma4:e2b
+ollama pull llama3.2:3b
 ollama pull qwen2.5:0.5b
 ```
 
@@ -72,7 +72,7 @@ Set environment variables before starting Knox:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `KNOX_MODEL` | `gemma4:e2b` | Ollama chat model |
+| `KNOX_MODEL` | `llama3.2:3b` | Ollama chat model |
 | `KNOX_DECISION_MODEL` | `qwen2.5:0.5b` | Model used to classify ambiguous memories |
 | `KNOX_HOST` | `127.0.0.1` | Web server address (`0.0.0.0` for LAN access) |
 | `KNOX_PORT` | `8765` | Web server port |
@@ -166,8 +166,8 @@ manually with `POST /api/mood` using `{"mood": 0}` or `{"delta": 1}`.
   common Whisper hallucinations are filtered out. The first run downloads the
   Whisper model.
 - **Text-to-speech** uses Piper with the configured voice file, strips mood tags
-  and markdown before synthesis, starts speaking complete sentences while the
-  chat response is still streaming, and plays audio through `pw-play` (PipeWire
+  and markdown before synthesis, and starts speaking after the full chat reply
+  is generated. Audio plays through `pw-play` (PipeWire
   default sink, including connected Bluetooth speakers), `paplay`, or
   `aplay`. `POST /api/voice/stop` (or `Piper_stop()`) interrupts current and
   queued speech, and TTS is skipped while a microphone recording is active.
